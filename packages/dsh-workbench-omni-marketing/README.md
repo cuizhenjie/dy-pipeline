@@ -26,13 +26,17 @@
 ```bash
 pnpm install --no-lockfile   # 安装构建与测试依赖（不产生竞争锁文件）
 pnpm build                   # JSX -> lib/client.js（构建产物，不入库）
-pnpm test                    # 构建 + 服务端行为回归 + 客户端 SSR 渲染回归
+pnpm test                    # 构建 + 服务端回归 + SSR 渲染回归 + jsdom 全链路交互验收
 pnpm pack                    # prepack 自动构建，产出安装 tarball
 ```
 
 - `dsh/`：服务端（`ctx.connection.fetch.register` 暴露 `/api/omni-marketing.*`）。
 - `src/client/`：客户端源码。React 由宿主模块加载器在 factory 中注入，源码不顶层依赖 React。
-- `test/`：`node:test` 行为回归（API 状态机、持久化、8 页 SSR 渲染、注册协议、文案 key 同步）。
+- `test/`：23 项 `node:test` 回归——API 状态机/持久化、8 页 SSR 渲染、注册协议、文案 key 同步，以及 `interaction.test.mjs` 的 11 条全链路用例（jsdom 真实挂载构建产物 + fetch 桥接真实服务端，覆盖 8 个业务模块的创建/启停/审核/发布重试/流转/导出与慢加载提示、toast 悬停暂停）。
+
+## 设计体系
+
+`DESIGN.md` 基于 open-design craft 规则（typography / color / state-coverage / anti-ai-slop）落地：CJK 行高与字重三档纪律、按钮与徽章 0.02em 字距、分区 eyebrow 编号导航、15s 慢加载提示、toast 悬停暂停、按钮按压微交互（reduced-motion 关闭），全部颜色走 `--dsw-alias-*` 语义 token。
 
 ## 本机安装与验收（需要在 DSH Desktop 环境执行）
 

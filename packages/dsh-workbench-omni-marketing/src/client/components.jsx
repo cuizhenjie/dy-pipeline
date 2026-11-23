@@ -7,10 +7,18 @@ export function createComponents(React, { t, Icon }) {
   const fmtRoi = n => (n ? Number(n).toFixed(2) : '—')
 
   function Loading() {
+    const [slow, setSlow] = React.useState(false)
+    useEffect(() => {
+      const timer = setTimeout(() => setSlow(true), 15000)
+      return () => clearTimeout(timer)
+    }, [])
     return (
       <div className="omni-loading" role="status">
-        <span className="omni-spinner" />
-        <span>{t('common.loading')}…</span>
+        <div className="omni-loading-main">
+          <span className="omni-spinner" />
+          <span>{t('common.loading')}…</span>
+        </div>
+        {slow && <div className="omni-loading-slow">{t('common.loadingSlow')}</div>}
       </div>
     )
   }
@@ -213,7 +221,7 @@ export function createComponents(React, { t, Icon }) {
             offset += frac
             return el
           })}
-          <text x="75" y="72" textAnchor="middle" fill="var(--dsw-alias-label-primary)" fontSize="22" fontWeight="650">{total}</text>
+          <text x="75" y="72" textAnchor="middle" fill="var(--dsw-alias-label-primary)" fontSize="22" fontWeight="600">{total}</text>
           <text x="75" y="92" textAnchor="middle" fill="var(--dsw-alias-label-tertiary)" fontSize="11">{centerLabel}</text>
         </svg>
         <div style={{ flex: 1, minWidth: 120 }}>
@@ -229,10 +237,11 @@ export function createComponents(React, { t, Icon }) {
     )
   }
 
-  function PageHead({ title, desc, children }) {
+  function PageHead({ eyebrow, title, desc, children }) {
     return (
       <div className="omni-page-head">
         <div>
+          {eyebrow && <div className="omni-page-eyebrow">{eyebrow}</div>}
           <h2 className="omni-page-title">{title}</h2>
           {desc && <p className="omni-page-desc">{desc}</p>}
         </div>

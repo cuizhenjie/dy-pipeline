@@ -15,7 +15,8 @@ export const css = `
   color: var(--dsw-alias-label-primary);
   font-family: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, 'Segoe UI', sans-serif;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.7;
+  /* CJK 正文行高 1.7（open-design craft/typography：CJK 字形填满 em 框，行高低于 Latin） */
 }
 .omni-root *, .omni-root *::before, .omni-root *::after { box-sizing: border-box; }
 .omni-root button { font: inherit; cursor: pointer; }
@@ -53,7 +54,7 @@ export const css = `
   color: var(--dsw-alias-label-primary-foreground);
   flex-shrink: 0;
 }
-.omni-brand-name { font-size: 14px; font-weight: 650; letter-spacing: 0.01em; white-space: nowrap; }
+.omni-brand-name { font-size: 14px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
 .omni-brand-sub { font-size: 11px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; }
 .omni-header-spacer { flex: 1; }
 
@@ -84,6 +85,7 @@ export const css = `
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   text-align: left;
+  letter-spacing: 0.01em;
   transition: background 160ms ease-out, color 160ms ease-out;
   white-space: nowrap;
 }
@@ -124,7 +126,16 @@ export const css = `
 .omni-assistant-tip { padding: 16px; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
 
 .omni-page-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
-.omni-page-title { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; margin: 0; }
+.omni-page-eyebrow {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-tertiary);
+  margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.omni-page-title { font-size: 20px; font-weight: 600; letter-spacing: 0; line-height: 1.4; margin: 0; }
 .omni-page-desc { color: var(--dsw-alias-label-tertiary); margin: 4px 0 0; font-size: 12px; }
 .omni-page-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -150,7 +161,7 @@ export const css = `
 .omni-kpi-label { font-size: 12px; color: var(--dsw-alias-label-secondary); display: flex; align-items: center; gap: 6px; }
 .omni-kpi-value {
   font-size: 30px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
@@ -170,6 +181,7 @@ export const css = `
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
+  letter-spacing: 0.02em;
   white-space: nowrap;
   line-height: 1.7;
 }
@@ -190,9 +202,11 @@ export const css = `
   border: 1px solid transparent;
   font-weight: 500;
   font-size: 12px;
-  transition: background 160ms ease-out, border-color 160ms ease-out;
+  letter-spacing: 0.02em;
+  transition: background 160ms ease-out, border-color 160ms ease-out, transform 120ms ease-out;
   white-space: nowrap;
 }
+.omni-btn:active:not(:disabled) { transform: translateY(1px); }
 .omni-btn.primary {
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-label-primary-foreground);
@@ -249,6 +263,7 @@ export const css = `
 .omni-table th {
   text-align: left;
   font-weight: 500;
+  letter-spacing: 0.02em;
   color: var(--dsw-alias-label-tertiary);
   padding: 8px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
@@ -266,6 +281,9 @@ export const css = `
 .omni-table th.num { text-align: right; }
 .omni-cell-main { font-weight: 500; color: var(--dsw-alias-label-primary); }
 .omni-cell-sub { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+/* 11–12px 辅助小字正字距（craft/typography：small text 0.01–0.02em） */
+.omni-kpi-note, .omni-cell-sub, .omni-material-meta, .omni-brand-sub,
+.omni-publish-task-meta, .omni-page-desc, .omni-chart-legend { letter-spacing: 0.01em; }
 
 .omni-modal-overlay {
   position: fixed;
@@ -288,7 +306,7 @@ export const css = `
   padding: 24px;
 }
 .omni-modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
-.omni-modal-title { font-size: 16px; font-weight: 650; margin: 0; }
+.omni-modal-title { font-size: 16px; font-weight: 600; margin: 0; }
 .omni-modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .omni-icon-btn {
   display: inline-flex;
@@ -305,7 +323,9 @@ export const css = `
 
 .omni-empty { text-align: center; padding: 48px 24px; color: var(--dsw-alias-label-tertiary); }
 .omni-empty .omni-icon { opacity: 0.5; margin-bottom: 10px; }
-.omni-loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 64px 24px; color: var(--dsw-alias-label-tertiary); }
+.omni-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 64px 24px; color: var(--dsw-alias-label-tertiary); }
+.omni-loading-main { display: flex; align-items: center; gap: 10px; }
+.omni-loading-slow { font-size: 12px; color: var(--dsw-alias-label-secondary); letter-spacing: 0.01em; }
 .omni-spinner {
   width: 18px;
   height: 18px;
@@ -350,7 +370,7 @@ export const css = `
 .omni-todo-item .omni-arrow { margin-left: auto; color: var(--dsw-alias-label-tertiary); }
 
 .omni-channel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.omni-channel-name { font-weight: 650; font-size: 14px; }
+.omni-channel-name { font-weight: 600; font-size: 14px; }
 .omni-channel-account { font-size: 12px; color: var(--dsw-alias-label-tertiary); margin-bottom: 14px; }
 .omni-channel-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin-bottom: 14px; }
 .omni-stat-label { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
@@ -360,7 +380,7 @@ export const css = `
 .omni-auth-error { color: var(--dsw-alias-state-error-primary); }
 
 .omni-agent-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.omni-agent-name { font-weight: 650; font-size: 14px; }
+.omni-agent-name { font-weight: 600; font-size: 14px; }
 .omni-agent-desc { color: var(--dsw-alias-label-tertiary); font-size: 12px; margin: 0 0 14px; }
 .omni-agent-stats { display: flex; gap: 24px; margin-bottom: 14px; }
 .omni-agent-run { display: flex; gap: 8px; }

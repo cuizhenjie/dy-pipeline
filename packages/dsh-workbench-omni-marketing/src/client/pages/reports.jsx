@@ -15,6 +15,13 @@ export function createReportsPage(React, { t, Icon, C }) {
 
   return function ReportsPage({ data }) {
     const [exported, setExported] = useState(false)
+    const toastTimer = React.useRef(null)
+    React.useEffect(() => () => clearTimeout(toastTimer.current), [])
+    // 自动消失的 toast 支持悬停/聚焦暂停（WCAG 2.2.1）
+    const dismissLater = (delay) => {
+      clearTimeout(toastTimer.current)
+      toastTimer.current = setTimeout(() => setExported(false), delay)
+    }
     const { byChannel, byCampaign, summary } = data
     const overallRoi = summary.totalSpend ? (summary.totalGmv / summary.totalSpend).toFixed(2) : '—'
 
@@ -29,7 +36,7 @@ export function createReportsPage(React, { t, Icon, C }) {
           byCampaign.map(c => [c.name, t(`status.${c.status}`), c.spend, c.gmv, c.roi, c.ctr, c.leads]))
       }
       setExported(true)
-      setTimeout(() => setExported(false), 2400)
+      dismissLater(2400)
     }
 
     return (
@@ -106,7 +113,13 @@ export function createReportsPage(React, { t, Icon, C }) {
             </table>
           </div>
         </div>
-        {exported && <div className="omni-toast" role="status"><Icon name="check" size={14} />{t('reports.exported')}</div>}
+        {exported && (
+          <div className="omni-toast" role="status" tabIndex={0}
+            onMouseEnter={() => clearTimeout(toastTimer.current)} onMouseLeave={() => dismissLater(1200)}
+            onFocus={() => clearTimeout(toastTimer.current)} onBlur={() => dismissLater(1200)}>
+            <Icon name="check" size={14} />{t('reports.exported')}
+          </div>
+        )}
       </div>
     )
   }

@@ -52,7 +52,7 @@ export function createWorkbench(require) {
         const [page, setPage] = useState('dashboard')
         const [assistantOpen, setAssistantOpen] = useState(false)
         const [version, setVersion] = useState(0)
-        const [state, setState] = useState({ data: null, error: '', loading: true })
+        const [state, setState] = useState({ page: null, data: null, error: '', loading: true })
         const [materials, setMaterials] = useState([])
         const [channelData, setChannelData] = useState(null)
         const reload = useCallback(() => setVersion(v => v + 1), [])
@@ -63,10 +63,10 @@ export function createWorkbench(require) {
           const controller = new AbortController()
           setState(s => ({ ...s, loading: true, error: '' }))
           api.get(page, controller.signal)
-            .then(data => setState({ data, error: '', loading: false }))
+            .then(data => setState({ page, data, error: '', loading: false }))
             .catch(err => {
               if (err.name === 'AbortError') return
-              setState({ data: null, error: err.message || t('common.loadFailed'), loading: false })
+              setState({ page, data: null, error: err.message || t('common.loadFailed'), loading: false })
             })
           return () => controller.abort()
         }, [page, version])
@@ -138,8 +138,11 @@ export function createWorkbench(require) {
                 ))}
               </nav>
               <main className="omni-content">
-                <C.PageHead title={t(`nav.${page}`)} desc={t('app.subtitle')} />
-                {state.loading ? <C.Loading /> : state.error ? (
+                <C.PageHead
+                  eyebrow={`${String(NAV.flatMap(s => s.pages).indexOf(page) + 1).padStart(2, '0')} / ${page.toUpperCase()}`}
+                  title={t(`nav.${page}`)} desc={t('app.subtitle')} />
+                {/* 数据按页签归属：切页后、加载 effect 执行前的那一帧，旧页数据不得渲染进新页组件 */}
+                {state.loading || state.page !== page ? <C.Loading /> : state.error ? (
                   <C.ErrorState error={state.error} onRetry={reload} />
                 ) : (
                   <ActivePage data={state.data} reload={reload} onNavigate={setPage}
