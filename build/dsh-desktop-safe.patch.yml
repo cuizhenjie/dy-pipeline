@@ -15,11 +15,11 @@
 - id: ui-settings-account
   disabled: true
 
+- id: ui-settings-session-log
+  disabled: true
+
 - id: agent-default-model
   disabled: false
-  config:
-    provider: minimax-cn
-    model: MiniMax-M3
 
 - insert:
     - id: dsh-desktop-client-ui

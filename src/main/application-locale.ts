@@ -14,7 +14,7 @@ const en = {
   'graphicsRecovery.restart': 'Restart without hardware acceleration',
 
   'windowRecovery.heading': 'Unable to display the window',
-  'windowRecovery.description': 'Please restart 3COOL to try again.',
+  'windowRecovery.description': 'Please restart herness to try again.',
   'common.restart': 'Restart'
 }
 
@@ -32,7 +32,7 @@ const messages: Record<HarnessLocale, Record<ApplicationMessageKey, string>> = {
     'graphicsRecovery.restart': '关闭硬件加速并重启',
 
     'windowRecovery.heading': '窗口暂时无法显示',
-    'windowRecovery.description': '请重新启动 3COOL 后重试。',
+    'windowRecovery.description': '请重新启动 herness 后重试。',
     'common.restart': '重新启动'
   }
 }

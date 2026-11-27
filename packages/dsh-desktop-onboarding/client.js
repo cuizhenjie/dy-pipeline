@@ -55,12 +55,12 @@ window.__ModuleLoader__.load({
     // ---------- locale dictionaries ----------
 
     const en = {
-      brandName: '3COOL',
+      brandName: 'herness',
       brandBy: '',
       step0Title: 'Internal Testing Notice',
-      declarationBody: "This 3COOL desktop client is built on DeepSeek Harness. Core plugins and APIs continue to evolve, and feedback from the team is welcome.",
-      desktopIntroTitle: 'About 3COOL',
-      desktopIntroBody: '3COOL is a local-first desktop client based on DeepSeek Harness, branded for internal 3COOL use.',
+      declarationBody: "This herness desktop client is built on DeepSeek Harness. Core plugins and APIs continue to evolve, and feedback from the team is welcome.",
+      desktopIntroTitle: 'About herness',
+      desktopIntroBody: 'herness is a local-first desktop client based on DeepSeek Harness, branded for internal herness use.',
       officialSite: 'Official site',
       officialSiteUrl: 'https://www.3cool.cc/',
       desktopIntroFeedback: 'Found a bug or have a suggestion? Open an issue on GitHub, or reach us through the official site.',
@@ -70,12 +70,12 @@ window.__ModuleLoader__.load({
     }
 
     const zh = {
-      brandName: '3COOL',
+      brandName: 'herness',
       brandBy: '',
       step0Title: '内测声明',
-      declarationBody: '本 3COOL 桌面客户端基于 DeepSeek Harness 构建。核心插件与基础 API 仍在迭代，欢迎内部反馈。',
-      desktopIntroTitle: '关于 3COOL',
-      desktopIntroBody: '3COOL 是基于 DeepSeek Harness 的本地优先桌面客户端，供 3COOL 内部使用。',
+      declarationBody: '本 herness 桌面客户端基于 DeepSeek Harness 构建。核心插件与基础 API 仍在迭代，欢迎内部反馈。',
+      desktopIntroTitle: '关于 herness',
+      desktopIntroBody: 'herness 是基于 DeepSeek Harness 的本地优先桌面客户端，供 herness 内部使用。',
       officialSite: '官网',
       officialSiteUrl: 'https://www.3cool.cc/',
       desktopIntroFeedback: '遇到问题或有功能建议？欢迎在 GitHub 提交 Issue，或在官网联系我们。',

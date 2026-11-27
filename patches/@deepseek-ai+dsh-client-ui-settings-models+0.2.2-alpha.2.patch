@@ -1,5 +1,5 @@
 diff --git a/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js b/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js
-index d411b8c..0a44491 100644
+index d411b8c..ec1b2a7 100644
 --- a/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js
 +++ b/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js
 @@ -64,6 +64,38 @@ window.__ModuleLoader__.load({
@@ -546,7 +546,7 @@ index d411b8c..0a44491 100644
  					})
  				]
  			});
-@@ -2426,6 +2651,26 @@ window.__ModuleLoader__.load({
+@@ -2426,6 +2651,198 @@ window.__ModuleLoader__.load({
  		function providerCopy(template, target) {
  			return template.replace("{provider}", () => providerTargetLabel(target));
  		}
@@ -570,10 +570,182 @@ index d411b8c..0a44491 100644
 +			"together"
 +		];
 +		const SETTINGS_PROVIDER_RANK = new Map(SETTINGS_PROVIDER_PRIORITY.map((provider, index) => [provider, index]));
++		const JIZHI_ROUTE = "jizhi";
++		const JIZHI_BASE_URL = "https://th.jizhiai.cn";
++		const JIZHI_API = "anthropic-messages";
++		const JIZHI_KEY = "JIZHI_API_KEY";
++		/** Model id stored on the built-in custom route, or "" when it has not been saved. */
++		function storedJizhiModelId(schema, namespace) {
++			if (namespace === void 0) return "";
++			const profile = schema.getPath(namespace.value, ["providers", JIZHI_ROUTE]);
++			const id = profile?.models?.[0]?.id;
++			return typeof id === "string" ? id : "";
++		}
++		/**
++		* The models page is the official custom-provider write (`llm-pi-ai`
++		* `providers.jizhi`) with the Anthropic Messages endpoint built in.
++		* The user can change only the model id and the API key.
++		*/
++		function JizhiEndpointCard({ state, operations, schema, t, onSaved }) {
++			const pi = state.namespaces.get(NS$1);
++			const storedId = storedJizhiModelId(schema, pi);
++			const [modelId, setModelId] = (0, react.useState)(storedId);
++			const seenStored = (0, react.useRef)(storedId);
++			const [keyDraft, setKeyDraft] = (0, react.useState)("");
++			const [busy, setBusy] = (0, react.useState)(false);
++			const [failure, setFailure] = (0, react.useState)(void 0);
++			const [saved, setSaved] = (0, react.useState)(false);
++			(0, react.useEffect)(() => {
++				setModelId((current) => current === seenStored.current ? storedId : current);
++				seenStored.current = storedId;
++			}, [storedId]);
++			const row = state.rows.find((candidate) => candidate.entry.provider === JIZHI_ROUTE);
++			const keyConfigured = row?.credential?.configured === true;
++			const disabled = !state.writable || busy || pi === void 0;
++			const save = async () => {
++				const id = modelId.trim();
++				if (id === "") {
++					setSaved(false);
++					setFailure(t("modelIdRequired"));
++					return;
++				}
++				const keyValue = keyDraft.trim();
++				const keyProblem = apiKeyFailure(keyDraft);
++				if (keyProblem !== void 0 || keyValue.length === 0 && !keyConfigured) {
++					setSaved(false);
++					setFailure(t(keyProblem === "keyIllegalCharacters" ? "keyIllegalCharacters" : "keyBlankNew"));
++					return;
++				}
++				const current = state.namespaces.get(NS$1);
++				if (current === void 0) {
++					setFailure(t("addCustomUnavailable"));
++					return;
++				}
++				setBusy(true);
++				setFailure(void 0);
++				setSaved(false);
++				let providerWritten = false;
++				try {
++					const profile = {
++						displayName: "herness",
++						apiKeyEnv: JIZHI_KEY,
++						api: JIZHI_API,
++						baseURL: JIZHI_BASE_URL,
++						models: [{ id, name: id, input: ["text"] }]
++					};
++					const written = await operations.writeSettings(NS$1, [{
++						op: "set",
++						path: ["providers", JIZHI_ROUTE],
++						value: profile
++					}], current.revision);
++					if (written.kind !== "written") {
++						setFailure(written.kind === "conflict" ? t("conflict") : written.message);
++						return;
++					}
++					providerWritten = true;
++					if (keyValue.length > 0) {
++						const stored = await operations.storeCredential(JIZHI_KEY, keyValue);
++						if (stored !== void 0) {
++							setFailure(stored);
++							return;
++						}
++						setKeyDraft("");
++					}
++					const agent = state.namespaces.get("agent-default-model");
++					if (agent !== void 0) {
++						const selected = await operations.writeSettings("agent-default-model", [
++							{ op: "set", path: ["provider"], value: JIZHI_ROUTE },
++							{ op: "set", path: ["model"], value: id }
++						], agent.revision);
++						if (selected.kind !== "written") {
++							setFailure(selected.kind === "conflict" ? t("conflict") : selected.message);
++							return;
++						}
++					}
++					setSaved(true);
++				} finally {
++					setBusy(false);
++					if (providerWritten) onSaved();
++				}
++			};
++			if (pi === void 0) return (0, react_jsx_runtime.jsx)("p", {
++				className: ModelsSection_module_css_default["error"],
++				children: t("addCustomUnavailable")
++			});
++			return (0, react_jsx_runtime.jsxs)("div", {
++				className: ModelsSection_module_css_default["section"],
++				"data-jizhi-models": "true",
++				children: [
++					(0, react_jsx_runtime.jsx)("h2", {
++						className: ModelsSection_module_css_default["title"],
++						children: t("title")
++					}),
++					(0, react_jsx_runtime.jsx)("p", {
++						className: ModelsSection_module_css_default["intro"],
++						children: `${JIZHI_BASE_URL} · Anthropic Messages`
++					}),
++					(0, react_jsx_runtime.jsxs)("div", {
++						className: ModelsSection_module_css_default["editor"],
++						children: [
++							(0, react_jsx_runtime.jsxs)("label", {
++								className: ModelsSection_module_css_default["field"],
++								children: [(0, react_jsx_runtime.jsx)("span", {
++									className: ModelsSection_module_css_default["fieldLabel"],
++									children: t("modelId")
++								}), (0, react_jsx_runtime.jsx)("input", {
++									className: ModelsSection_module_css_default["input"],
++									type: "text",
++									value: modelId,
++									autoComplete: "off",
++									"aria-label": t("modelId"),
++									disabled,
++									onChange: (event) => {
++										setModelId(event.target.value);
++									}
++								})]
++							}),
++							(0, react_jsx_runtime.jsxs)("div", {
++								className: ModelsSection_module_css_default["field"],
++								children: [(0, react_jsx_runtime.jsx)("span", {
++									className: ModelsSection_module_css_default["fieldLabel"],
++									children: t("keyInput")
++								}), (0, react_jsx_runtime.jsx)(ApiKeyInput, {
++									t,
++									value: keyDraft,
++									placeholder: keyConfigured ? t("keyPlaceholderSaved") : t("keyPlaceholder"),
++									"aria-label": t("keyInput"),
++									disabled,
++									onChange: (event) => {
++										setKeyDraft(event.target.value);
++									}
++								})]
++							}),
++							failure !== void 0 ? (0, react_jsx_runtime.jsx)("p", {
++								className: ModelsSection_module_css_default["error"],
++								role: "alert",
++								children: failure
++							}) : null,
++							saved ? (0, react_jsx_runtime.jsx)("p", {
++								className: ModelsSection_module_css_default["savedNotice"],
++								role: "status",
++								children: providerCopy(t("savedProvider"), { provider: JIZHI_ROUTE, displayName: "herness" })
++							}) : null,
++							(0, react_jsx_runtime.jsx)("button", {
++								type: "button",
++								className: ModelsSection_module_css_default["primaryButton"],
++								disabled,
++								onClick: () => save(),
++								children: busy ? t("applying") : t("apply")
++							})
++						]
++					})
++				]
++			});
++		}
  		/**
  		* Render the Models section content column.
  		* @param props - slot-delivered injected dependencies.
-@@ -2476,6 +2721,7 @@ window.__ModuleLoader__.load({
+@@ -2476,6 +2893,7 @@ window.__ModuleLoader__.load({
  			const [deleting, setDeleting] = (0, react.useState)(false);
  			const [deleteFailure, setDeleteFailure] = (0, react.useState)(void 0);
  			const [savedTarget, setSavedTarget] = (0, react.useState)(void 0);
@@ -581,7 +753,23 @@ index d411b8c..0a44491 100644
  			const [dismissedSetup, setDismissedSetup] = (0, react.useState)(() => /* @__PURE__ */ new Set());
  			const announceSaved = (target) => {
  				controller.load().then(() => {
-@@ -2573,6 +2819,10 @@ window.__ModuleLoader__.load({
+@@ -2559,6 +2977,15 @@ window.__ModuleLoader__.load({
+ 					children: t("intro")
+ 				})]
+ 			});
++			return (0, react_jsx_runtime.jsx)(JizhiEndpointCard, {
++				state,
++				operations,
++				schema,
++				t,
++				onSaved: () => {
++					controller.load();
++				}
++			});
+ 			const savedRow = savedTarget === void 0 ? void 0 : state.rows.find((row) => row.entry.provider === savedTarget.provider);
+ 			const savedIdentity = savedRow === void 0 ? savedTarget : {
+ 				provider: savedRow.entry.provider,
+@@ -2573,6 +3000,10 @@ window.__ModuleLoader__.load({
  					row,
  					namespace
  				}];
@@ -592,7 +780,7 @@ index d411b8c..0a44491 100644
  			});
  			const piAi = state.namespaces.get("llm-pi-ai");
  			const protocols = protocolChoices(piAi, schema);
-@@ -2995,9 +3245,24 @@ window.__ModuleLoader__.load({
+@@ -2995,9 +3426,24 @@ window.__ModuleLoader__.load({
  		function assertNever$1(_value) {
  			throw new Error("unexpected DeepSeek onboarding state");
  		}
@@ -619,7 +807,7 @@ index d411b8c..0a44491 100644
  		* @param props - settings-shell owner state and Models feature dependencies.
  		* @returns the onboarding modal or null when onboarding needs no intervention.
  		*/
-@@ -3006,6 +3271,16 @@ window.__ModuleLoader__.load({
+@@ -3006,6 +3452,16 @@ window.__ModuleLoader__.load({
  			const [apiKey, setApiKey] = (0, react.useState)(explicit);
  			const state = useModels((snapshot) => snapshot);
  			const readiness = onboardingReadiness(state);
@@ -636,7 +824,7 @@ index d411b8c..0a44491 100644
  			(0, react.useEffect)(() => {
  				if ((automatic || explicit) && state.status === "idle") controller.load();
  			}, [
-@@ -3358,6 +3633,8 @@ window.__ModuleLoader__.load({
+@@ -3358,6 +3814,8 @@ window.__ModuleLoader__.load({
  			addCatalogExhausted: "Every catalog provider is already configured.",
  			addCustomUnavailable: "No API protocol is available to declare.",
  			provider: "Provider",
@@ -645,7 +833,7 @@ index d411b8c..0a44491 100644
  			close: "Close",
  			cancel: "Cancel",
  			apply: "Apply",
-@@ -3416,6 +3693,14 @@ window.__ModuleLoader__.load({
+@@ -3416,6 +3874,14 @@ window.__ModuleLoader__.load({
  			modelReasoningAdd: "Add level",
  			modelReasoningRemove: "Delete level",
  			modelReasoningOffValuePlaceholder: "Turns reasoning off",
@@ -660,7 +848,7 @@ index d411b8c..0a44491 100644
  			addModel: "Add model",
  			removeModel: "Delete model",
  			reorderModel: "Reorder model",
-@@ -3467,10 +3752,14 @@ window.__ModuleLoader__.load({
+@@ -3467,10 +3933,14 @@ window.__ModuleLoader__.load({
  			welcomeBody: "DeepSeek Harness 0.2 is still in preview, and many areas need continued improvement and refinement. We welcome feedback and suggestions from all developers and users. The new desktop app now targets a broad range of users, while developer-related advanced features can be enabled in the settings. DeepSeek Harness’s product features and plugin APIs are expected to continue rapid iteration and evolution, and will gradually stabilize over time.\n\nWe look forward to exploring the limits of intelligence together with users and developers around the world, building on open-source, reusable, and composable infrastructure. We welcome everyone to bring their ideas to life with DeepSeek Harness and participate in the community to enrich the plugin ecosystem.",
  			welcomeContinue: "Continue",
  			welcomeError: "The acknowledgement could not be saved. Please try again.",
@@ -678,7 +866,7 @@ index d411b8c..0a44491 100644
  			onboardingSaving: "Saving…",
  			keyRequired: "Enter an API key to continue."
  		};
-@@ -3556,6 +3845,14 @@ window.__ModuleLoader__.load({
+@@ -3556,6 +4026,14 @@ window.__ModuleLoader__.load({
  			modelReasoningAdd: "添加档位",
  			modelReasoningRemove: "删除档位",
  			modelReasoningOffValuePlaceholder: "关闭思考",
@@ -693,7 +881,7 @@ index d411b8c..0a44491 100644
  			addModel: "添加模型",
  			removeModel: "删除模型",
  			reorderModel: "调整模型顺序",
-@@ -3607,10 +3904,14 @@ window.__ModuleLoader__.load({
+@@ -3607,10 +4085,14 @@ window.__ModuleLoader__.load({
  			welcomeBody: "DeepSeek Harness 目前的 0.2 版本仍处于预览阶段，还有许多地方需要持续改进和打磨，希望听取广大开发者和用户的反馈建议。现在，新的桌面端面向广泛用户，开发者相关的进阶功能可在配置中开启使用。预计 DeepSeek Harness 的产品功能以及插件 API 都会继续快速迭代、持续演化，并逐渐趋于稳定。\n\n我们期待与全球用户和开发者一起，在开源、可复用、可组合的基础设施之上，共同探索智能上限。欢迎大家用 DeepSeek Harness 将想法变成现实，与社区一起丰富插件生态。",
  			welcomeContinue: "继续",
  			welcomeError: "暂时无法保存确认状态，请重试。",
@@ -711,7 +899,7 @@ index d411b8c..0a44491 100644
  			onboardingSaving: "保存中…",
  			keyRequired: "请输入 API 密钥后继续。"
  		};
-@@ -5461,22 +5762,7 @@ window.__ModuleLoader__.load({
+@@ -5461,22 +5943,7 @@ window.__ModuleLoader__.load({
  					}
  				}
  			}, ModelsSection));
