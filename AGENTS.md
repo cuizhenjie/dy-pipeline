@@ -114,6 +114,8 @@ git diff --check
 
 - `project_type = ""`：项目是 Electron 桌面应用（复用 Harness runtime 与 Web UI），不属于 web / miniprogram / app / backend 类型。
 - `preview_enable = "disabled"`：桌面应用无浏览器/宿主型预览链路，平台不提供常驻预览；不生成 `.preview`，也不配置 `[dev]`。
-- 无 `[deploy]`：electron-builder 产物（macOS / Windows 安装包）走 GitHub Release 发布，不由平台部署，不配置部署入口。
+- `[deploy]`：平台部署为 `service`（`flavor = "web"`），运行的是 **Harness web app**（桌面版的浏览器侧），不是 Electron 壳：`scripts/deploy/build.sh` 只做 `npm ci`，`scripts/deploy/run.sh` 用 `build/harness-node-entry.mjs` 启动 `@deepseek-ai/dsh web`，绑定 `127.0.0.1:5000`（Harness 明确拒绝 `0.0.0.0` 通配地址）。
+- 部署后访问入口需要认证 token：启动日志会打印 `dsh web: http://127.0.0.1:5000/?token=...`，`GET /?token=` 换取会话 cookie 后即可用；API 不接受 token header。运行时数据目录为 `.dsh-home/`（已 gitignore）。
+- electron-builder 安装包（macOS / Windows）仍走 GitHub Release，与平台部署并存，互不替代。
 - `sub_id = 175abf06` 为平台分配的稳定唯一标识，创建后不可修改；改名或迁移目录均不影响。
 - 仓库包管理为 npm（`package-lock.json`），与平台 `requires = ["nodejs-24"]` 对应；触达运行/构建时按第 4 节命令执行。

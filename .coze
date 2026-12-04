@@ -4,9 +4,18 @@ name = "dsh-desktop"
 requires = ["nodejs-24"]
 project_type = ""
 version = "0.1.9"
+entrypoint = "build/harness-node-entry.mjs"
 
 [preview]
 preview_enable = "disabled"
+
+[deploy]
+build = ["bash", "scripts/deploy/build.sh"]
+run = ["bash", "scripts/deploy/run.sh"]
+
+[deploy.profile]
+kind = "service"
+flavor = "web"
 
 [subprojects]
 path = ["."]

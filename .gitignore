@@ -45,3 +45,6 @@ docs/mobile-connection-latency.zh.md
 
 # Local code graph index
 .codegraph/
+
+# Harness web runtime home used by platform deploy (scripts/deploy/run.sh)
+.dsh-home/
