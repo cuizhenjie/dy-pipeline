@@ -334,7 +334,8 @@ export function openDb(dataDir) {
       return true;
     },
     archiveKeyword(id) { return db.prepare('UPDATE keywords SET archived=1,enabled=0,updated_at=? WHERE id=? AND archived=0').run(now(), id).changes > 0; },
-    listKeywords() { return db.prepare('SELECT * FROM keywords WHERE archived=0 ORDER BY id').all(); },
+    // API 输出层归一化：enabled 以布尔返回（存储仍为 SQLite 0/1）
+    listKeywords() { return db.prepare('SELECT * FROM keywords WHERE archived=0 ORDER BY id').all().map((row) => ({ ...row, enabled: Boolean(row.enabled) })); },
     listEnabledKeywords() { return db.prepare('SELECT * FROM keywords WHERE enabled=1 AND archived=0 ORDER BY id').all(); },
     /**
      * 删除单条本地评论记录（不碰抖音平台上的评论）

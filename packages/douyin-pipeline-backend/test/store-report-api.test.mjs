@@ -102,6 +102,17 @@ test('keywords can change or archive without deleting observed historical matche
   assert.equal(db.countWorks(), 1);
 });
 
+test('keyword API serializes enabled as boolean in list responses', async t => {
+  const db = setup(t); db.insertKeyword('面提'); const base = await serve(t, db);
+  const list = await (await fetch(base + '/keywords')).json();
+  assert.equal(typeof list.keywords[0].enabled, 'boolean');
+  assert.equal(list.keywords[0].enabled, true);
+  db.updateKeyword(db.listKeywords()[0].id, { enabled: false });
+  const toggled = await (await fetch(base + '/keywords')).json();
+  assert.equal(typeof toggled.keywords[0].enabled, 'boolean');
+  assert.equal(toggled.keywords[0].enabled, false);
+});
+
 test('report is a frozen DB snapshot, with overlap, missing values and quality explicitly retained', t => {
   const db = setup(t); db.upsertWork(video(), { source: 'internal' }); db.upsertWork(video(), { source: 'external', keyword: '面提' });
   db.insertComment(comment, '12345678'); db.insertComment({ ...comment, id: 'c2', parentId: 'c1' }, '12345678');

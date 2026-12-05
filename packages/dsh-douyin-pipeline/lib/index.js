@@ -88,7 +88,18 @@ export function validateCaller(req, write = false) {
   const caller = req.headers.origin
   const site = req.headers['sec-fetch-site']
   if ((caller && caller !== origin) || (site && !['same-origin', 'none'].includes(site))) throw fail('只允许同源请求', 403)
-  if (write && (caller !== origin || req.headers['x-douyin-request'] !== 'workbench')) throw fail('写操作需要同源工作台请求', 403)
+  // ⚠️ 桌面壳把页面请求经 Electron 自定义协议代理转进来，protocol.handle 收不到浏览器附加的 Origin
+  //   （Electron 44 实测：同源 POST / PUT / DELETE 一律不带），宿主也刻意不代填。
+  //   所以写操作只能以自定义请求头为准。Origin 出现时仍必须同源（上一行已拦）；不能反过来要求它必须出现，
+  //   否则桌面壳里所有写操作都是 403。
+  //   桌面壳内置模式（env 有 WORKBENCH_WRITE_TOKEN）：头里必须是主进程本次启动随机生成的写令牌——
+  //   页面经 preload 桥读取、随写请求带上，宿主从 env 校验同一个值。
+  //   ⚠️ 没有这个 env 时（旧包/独立部署）回落到静态标记，它只是意图标记不是凭证：直接访问 HTTP 端口
+  //   时够用（跨站页面要带它必须先过预检，而本服务从不回应预检）；但桌面壳的自定义协议路径上
+  //   Chromium 既不做预检也不传 Origin，会话内其他源的 iframe 同样带得上它（2026-12-05 打包版实测），
+  //   令牌模式正是为了补上这一条。
+  const expected = process.env.WORKBENCH_WRITE_TOKEN || 'workbench'
+  if (write && req.headers['x-douyin-request'] !== expected) throw fail('写操作需要同源工作台请求', 403)
   return origin
 }
 

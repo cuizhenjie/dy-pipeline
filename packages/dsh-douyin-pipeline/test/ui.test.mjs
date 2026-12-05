@@ -263,3 +263,47 @@ test('committed imports keep deletion status distinct from unsubmitted previews'
   assert.equal(importStatusLabel({ status: 'committed' }), '已提交采集')
   assert.equal(importStatusLabel({ status: 'preview' }), '待提交')
 })
+
+test('连不上管道的报错横幅在管道恢复在线后自动撤掉，其他报错仍只由用户关闭', async () => {
+  const app = await source('app.js')
+  // 只有「连不上管道」这一类报错会被自动撤掉：后端停止后重启、崩溃后自动拉起之后，
+  // 横幅不该还在说连不上，和旁边的「管道在线」互相矛盾。
+  assert.match(app, /state\.errorOffline = error\.code === 'pipeline_unreachable' \|\| error\.code === 'network'/)
+  assert.match(app, /if \(online && state\.errorOffline\) \{ state\.errorOffline = false; \$\('error-banner'\)\.hidden = true \}/)
+  // 隐藏入口只有两个：恢复在线时的撤掉，和用户点的关闭按钮。别的报错不会被误撤。
+  assert.equal((app.match(/\$\('error-banner'\)\.hidden = true/g) || []).length, 2)
+})
+
+test('写请求头优先用桌面壳下发的启动令牌，无桥时回落静态标记', async () => {
+  const app = await source('app.js')
+  // 桥在同源父窗口上（插件 iframe 没有 preload，build 6 打包实测）；先本窗口后 parent，跨源取父会抛错被吞掉。
+  assert.match(app, /return window\.dshDesktop \?\? window\.parent\?\.dshDesktop \?\? null \} catch \{ return null \}/)
+  // 令牌经 preload 桥异步取一次；取不到（独立部署/旧包）保持静态标记。
+  assert.match(app, /hostBridge\?\.workbenchWriteToken\?\.\(\)/)
+  assert.match(app, /if \(typeof token === 'string' && token\) writeHeaderValue = token/)
+  // 所有写请求统一走同一个头变量，页面里不允许再有写死的标记。
+  assert.match(app, /'X-Douyin-Request': writeHeaderValue/)
+  assert.equal((app.match(/'X-Douyin-Request':/g) || []).length, 1)
+})
+
+test('采集后端启停入口只在有 preload 桥时出现，停止走确认弹窗', async () => {
+  const app = await source('app.js')
+  const html = await source('index.html')
+  // 无桥（独立部署）时控制区完全不渲染，按钮由桥的状态决定显隐。
+  assert.match(app, /const backendBridge = hostBridge\?\.backend \?\? null/)
+  assert.match(app, /if \(!backendBridge\) return/)
+  assert.match(app, /\$\('backend-stop'\)\.hidden = !enabled/)
+  assert.match(app, /\$\('backend-start'\)\.hidden = enabled/)
+  // 停止走共用确认弹窗（停止＝停止并停用，重启应用不自动拉起），启动必须是 setEnabled(true)——
+  // 停用状态下 start() 会空转。
+  assert.match(app, /title: '停止采集后端\？', action: '确认停止'/)
+  assert.match(app, /await backendBridge\.stop\(\)/)
+  assert.match(app, /await backendBridge\.setEnabled\(true\)/)
+  // 轮询与手动刷新都带出后端状态，顶栏结构默认隐藏。
+  assert.match(app, /const reload = async \(\) => \{ await loadBackendControls\(\); await loadHealth\(\); await loadView\(\) \}/)
+  assert.match(app, /await loadBackendControls\(\); await loadHealth\(\)/)
+  assert.match(html, /id="backend-controls"[^>]*hidden/)
+  assert.match(html, /id="backend-state-badge"/)
+  assert.match(html, /id="backend-stop"/)
+  assert.match(html, /id="backend-start"/)
+})

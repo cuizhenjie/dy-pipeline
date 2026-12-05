@@ -44,6 +44,7 @@
 <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
 <symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
 </svg>
 
 <button class="skip-link" type="button" id="skip-content">跳到主要内容</button>
@@ -90,6 +91,12 @@
       <div class="header-status">
         <span id="health-badge" class="badge">检查服务中</span>
         <span id="collector-badge" class="badge">采集器检查中</span>
+        <!-- 采集后端启停只在桌面壳内（有 preload 桥）显示，独立部署保持隐藏 -->
+        <span id="backend-controls" class="header-backend" hidden>
+          <span id="backend-state-badge" class="badge" role="status">采集后端检查中</span>
+          <button id="backend-stop" class="icon-button" type="button" aria-label="停止采集后端" title="停止采集后端" hidden><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg></button>
+          <button id="backend-start" class="icon-button" type="button" aria-label="启动采集后端" title="启动采集后端" hidden><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
+        </span>
         <button id="refresh-page" class="icon-button" type="button" aria-label="刷新当前页面" title="刷新当前页面"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
     </header>

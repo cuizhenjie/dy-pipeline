@@ -11,7 +11,7 @@ import { openDb } from '../src/db.mjs';
 import { CollectorClient } from '../src/collector.mjs';
 import { Runner } from '../src/runner.mjs';
 import { startServer } from '../src/server.mjs';
-import { createHandler } from '../dsh-douyin-pipeline/lib/index.js';
+import { createHandler } from '../../dsh-douyin-pipeline/lib/index.js';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -145,7 +145,14 @@ test('plugin HTTP proxy integrates keyword collection, matrix provenance, commen
   assert.equal((await api('/health')).collector, 'ok');
   const keywords = await api('/keywords', { method: 'POST', body: { word: '面部提升', enabled: true } });
   assert.equal(keywords.keywords.length, 1);
-  assert.equal((await api('/keywords')).keywords[0].word, '面部提升');
+  assert.equal(typeof keywords.keywords[0].enabled, 'boolean');
+  const listed = await api('/keywords');
+  assert.equal(listed.keywords[0].word, '面部提升');
+  assert.equal(listed.keywords[0].enabled, true);
+  const toggled = await api(`/keywords/${listed.keywords[0].id}`, { method: 'PATCH', body: { enabled: false } });
+  assert.equal(typeof toggled.keywords[0].enabled, 'boolean');
+  assert.equal(toggled.keywords[0].enabled, false);
+  assert.equal((await api(`/keywords/${listed.keywords[0].id}`, { method: 'PATCH', body: { enabled: true } })).keywords[0].enabled, true);
   const search = await api('/jobs/keyword-search', { method: 'POST', body: {}, status: 202 });
   const searchJob = await finish(search.jobs[0].jobId);
   assert.equal(searchJob.works_kept, 1);

@@ -51,7 +51,7 @@ export async function requestPipeline(method, path, body, options = {}) {
     if (options.signal?.aborted) throw error
     throw new PipelineError(error.name === 'TimeoutError'
       ? '管道响应超时。请检查服务状态，已提交任务可在任务页继续查询。'
-      : '无法连接本机采集管道。请按交付文档启动管道服务，并检查 PIPELINE_BASE_URL。')
+      : '无法连接本机采集管道，请确认采集服务已启动后重试。')
   }
   return { status: response.status, contentType: response.headers.get('content-type') || 'application/json', text: await response.text() }
 }
@@ -74,7 +74,7 @@ export async function requestPipelineRaw(method, path, options = {}) {
     if (options.signal?.aborted) throw error
     throw new PipelineError(error.name === 'TimeoutError'
       ? '媒体流读取超时，请重试。'
-      : '无法连接本机采集管道。请检查服务状态与 PIPELINE_BASE_URL。')
+      : '无法连接本机采集管道，请检查采集服务状态后重试。')
   }
   return {
     status: response.status,

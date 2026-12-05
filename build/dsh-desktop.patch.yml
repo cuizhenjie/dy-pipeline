@@ -53,6 +53,10 @@
     - id: dsh-image-generation
       name: dsh-image-generation
 
+    # Built-in Douyin medical aesthetics collection & AI assistant workbench.
+    - id: dsh-douyin-pipeline
+      name: dsh-douyin-pipeline
+
     # DSH PPT owns one direct PPTD workflow and one standard Composer client.
     # The package contains no Tencent editor runtime or SlideP route.
     - id: dsh-ppt-composer

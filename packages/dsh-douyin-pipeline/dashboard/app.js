@@ -8,7 +8,7 @@ const $ = id => document.getElementById(id)
 const API = '/douyin-pipeline/api'
 // 工作台依赖的管道接口版本：低于它时新页面会命中 not_found，需要重启管道服务。
 const MIN_API_VERSION = 2
-const state = { view: 'overview', keywords: [], keywordMode: 'local', pageSize: 30, libraryOffset: 0, libraryTotal: 0, libraryRevision: 0, reportRevision: 0, dialogRevision: 0, reportDispose: null, requests: new Set(), stopped: false, pollBusy: false, overviewKey: null, commentWorkId: null, revisions: {} }
+const state = { view: 'overview', keywords: [], keywordMode: 'local', pageSize: 30, libraryOffset: 0, libraryTotal: 0, libraryRevision: 0, reportRevision: 0, dialogRevision: 0, reportDispose: null, requests: new Set(), stopped: false, pollBusy: false, errorOffline: false, overviewKey: null, commentWorkId: null, revisions: {} }
 const names = { overview: '概览', soyoung: '医美百科词库', matrix: '作品导入', tasks: '采集任务', imports: '数据导入', accounts: '博主列表', comments: '评论列表', works: '作品搜索', studio: 'AI 选题与拆解', reports: '报告库', report: '交互内容复盘' }
 const groups = { overview: '', works: '采集', matrix: '采集', tasks: '采集', accounts: '洞察', comments: '洞察', reports: '洞察', report: '洞察', studio: '创作', soyoung: '创作', imports: '数据' }
 const types = { keyword_search: '关键词搜索', link_import: '矩阵链接导入', refresh: '互动与评论刷新' }
@@ -23,6 +23,13 @@ const rowEmpty = (columns, text) => EmptyState(text, { columns })
 const detailModal = Modal($('detail-dialog'))
 const confirmModal = Modal($('confirm-dialog'))
 const jobModal = Modal($('job-confirm-dialog'))
+// 桌面内置模式下主进程每次启动下发随机写令牌（经 preload 桥取同一个值，宿主从 env 校验）；
+// 独立部署没有桥，回落静态工作台标记。令牌是异步取的：加载初期的极短窗口内仍是标记，
+// 而写操作都发生在页面加载完成之后。插件页以同源 iframe 内嵌在桌面壳里，壳的 preload 桥
+// 只挂在父窗口上（build 6 打包实测子框架没有 preload），所以这里回退到 window.parent 取。
+const hostBridge = (() => { try { return window.dshDesktop ?? window.parent?.dshDesktop ?? null } catch { return null } })()
+let writeHeaderValue = 'workbench'
+hostBridge?.workbenchWriteToken?.().then(token => { if (typeof token === 'string' && token) writeHeaderValue = token }).catch(() => {})
 const jobCache = new Map(), jobGate = createJobOperationGate()
 let jobDetailId = null, jobIntent = null
 const exchange = createExchange({ request, withBusy, announce, reportError, showView: navigate, askConfirmComment })
@@ -33,6 +40,8 @@ function reportError(error) {
   if (error.name === 'AbortError' || state.stopped) return
   $('error-text').textContent = error.message || '操作失败，请重试。'
   $('error-banner').hidden = false
+  // 记下这次是不是「连不上管道」：管道恢复后这条提示就不再成立，由 renderHealth 撤掉
+  state.errorOffline = error.code === 'pipeline_unreachable' || error.code === 'network'
 }
 function showVersionBanner(detail) { $('version-detail').textContent = detail; $('version-banner').hidden = false }
 const outdatedText = version => `管道服务仍是 ${version || '旧版本'}，缺少 AI 拆解、素材下载、医美词库等接口，相关页面会提示接口不存在。请重启管道服务（桌面端可重启应用），再点「已重启，重新检测」。`
@@ -50,7 +59,7 @@ async function request(path, { method = 'GET', body } = {}) {
   try {
     response = await fetch(API + path, {
       method, credentials: 'same-origin', signal: controller.signal,
-      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-Douyin-Request': 'workbench' },
+      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-Douyin-Request': writeHeaderValue },
       ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}) }),
     })
   } catch (error) {
@@ -139,6 +148,9 @@ async function loadView() {
 function setBadge(node, tone, text, title = '') { node.className = tone ? `badge ${tone}` : 'badge'; node.textContent = text; if (title) node.title = title; else node.removeAttribute('title') }
 function renderHealth(result) {
   const online = result?.ok === true
+  // 错误横幅只靠用户点关闭才隐藏。上一条是「连不上管道」而现在已经连上（停止后重启、崩溃后自动拉起）时，
+  // 它和旁边的「管道在线」互相矛盾，所以在这里撤掉。轮询每 10 秒、每次切换视图都会走到这里。
+  if (online && state.errorOffline) { state.errorOffline = false; $('error-banner').hidden = true }
   const version = typeof result?.pipelineVersion === 'string' ? result.pipelineVersion : ''
   const outdated = online && (Number(result.apiVersion) || 0) < MIN_API_VERSION
   const detail = result?.collectorDetail
@@ -160,6 +172,7 @@ function renderHealth(result) {
   $('pause-reason').textContent = result?.collection?.reason ? `${explainCode(result.collection.reason)}。人工处理后可解除本地暂停。` : '请在 DouyinDataReview 中完成登录或平台验证；解除本地暂停不会绕过平台验证，也不会自动提交新任务。'
 }
 async function loadHealth() {
+  loadBackendControls()
   try {
     const result = await request('/health')
     renderHealth(result)
@@ -240,9 +253,10 @@ function renderKeywords() {
 }
 function setSearch({ keyword = '', caption = '' }) {
   const filter = libraryFilter()
-  // 任务目标可能是未保存的词：先补一个选项，下拉才能保持选中
-  if (keyword && !state.keywords.some(word => word.word === keyword) && ![...filter.elements.keyword.options].some(option => option.value === keyword)) {
-    filter.elements.keyword.insertAdjacentHTML('beforeend', `<option value="${esc(keyword)}">${esc(keyword)}（未保存）</option>`)
+  // 下拉里默认只有启用词：停用词或未保存的词被选中时先补一个选项，下拉才能保持选中
+  if (keyword && ![...filter.elements.keyword.options].some(option => option.value === keyword)) {
+    const saved = state.keywords.some(word => word.word === keyword)
+    filter.elements.keyword.insertAdjacentHTML('beforeend', `<option value="${esc(keyword)}">${esc(keyword)}${saved ? '' : '（未保存）'}</option>`)
   }
   filter.elements.keyword.value = keyword
   filter.elements.caption.value = caption
@@ -577,6 +591,43 @@ $('confirm-ok').addEventListener('click', event => withBusy(event.currentTarget,
   confirmModal.close()
 }))
 
+/* ---------- 采集后端控制：桌面壳里有桥才显示，启停走 preload 桥 ---------- */
+const backendBridge = hostBridge?.backend ?? null
+function renderBackendControls(status) {
+  if (!backendBridge) return
+  $('backend-controls').hidden = false
+  const enabled = status?.enabled !== false
+  const running = enabled && Boolean(status?.pipeline?.healthy)
+  const badgeEl = $('backend-state-badge')
+  badgeEl.textContent = !enabled ? '采集后端已停用' : running ? '采集后端运行中' : '采集后端已停止'
+  badgeEl.dataset.state = !enabled ? 'disabled' : running ? 'running' : 'stopped'
+  $('backend-stop').hidden = !enabled
+  $('backend-start').hidden = enabled
+}
+async function loadBackendControls() {
+  if (!backendBridge) return
+  try { renderBackendControls(await backendBridge.status()) } catch { /* 桥不可用时保持原状，不打扰页面 */ }
+}
+if (backendBridge) {
+  // 停止走桥的语义是「停止并停用」（重启应用后不会自动拉起），仍走确认弹窗；
+  // 对应地，启动必须是 setEnabled(true)：停用状态下 start() 会直接空转。
+  $('backend-stop').addEventListener('click', () => openConfirm({
+    title: '停止采集后端？', action: '确认停止',
+    helper: '停止并停用后采集页面暂不可用，可在这里重新启动。',
+    description: '将停止本机采集管道与采集器进程并停用后端。已采集的数据保留；重启应用后不会自动拉起，需在顶栏重新启动。',
+    flow: async () => {
+      await backendBridge.stop()
+      await loadBackendControls()
+      announce('采集后端已停止并停用。')
+    },
+  }))
+  $('backend-start').addEventListener('click', event => withBusy(event.currentTarget, async () => {
+    await backendBridge.setEnabled(true)
+    await loadBackendControls()
+    announce('采集后端已启动。')
+  }))
+}
+
 /* ---------- 表单与页面动作 ---------- */
 $('import-form').addEventListener('submit', event => {
   event.preventDefault()
@@ -612,7 +663,7 @@ $('resume-collection').addEventListener('click', event => withBusy(event.current
   await request('/jobs/resume', { method: 'POST', body: {} })
   await loadHealth(); announce('本地暂停已解除。请恢复所需任务或提交新任务；平台验证仍由 DouyinDataReview 处理。')
 }))
-const reload = async () => { await loadHealth(); await loadView() }
+const reload = async () => { await loadBackendControls(); await loadHealth(); await loadView() }
 $('refresh-page').addEventListener('click', event => withBusy(event.currentTarget, reload))
 $('version-reload').addEventListener('click', event => withBusy(event.currentTarget, reload))
 $('reload-tasks').addEventListener('click', event => withBusy(event.currentTarget, loadTasks))
@@ -697,7 +748,7 @@ window.addEventListener('hashchange', onHashChange)
 async function poll() {
   if (state.stopped || state.pollBusy || document.hidden) return
   state.pollBusy = true
-  try { await loadHealth(); if (state.view === 'tasks') await loadTasks(); if (state.view === 'overview') await loadOverview(); if (state.view === 'studio' && medStudio.hasActiveDownloads()) await medStudio.loadDownloads(); if (jobDetailId && $('detail-dialog').open && !jobGate.has(jobDetailId)) await loadJob(jobDetailId, true) }
+  try { await loadBackendControls(); await loadHealth(); if (state.view === 'tasks') await loadTasks(); if (state.view === 'overview') await loadOverview(); if (state.view === 'studio' && medStudio.hasActiveDownloads()) await medStudio.loadDownloads(); if (jobDetailId && $('detail-dialog').open && !jobGate.has(jobDetailId)) await loadJob(jobDetailId, true) }
   catch (error) { reportError(error) }
   finally { state.pollBusy = false }
 }

@@ -35,11 +35,13 @@ test('same-origin writes preserve method, route and body while stripping caller 
   assert.deepEqual(Object.keys(f.calls[0][3]), ['signal'])
 })
 
-test('cross-origin, absent origin and form submissions never reach pipeline', async t => {
+test('cross-origin and form submissions never reach pipeline', async t => {
   const f = await fixture(t)
   const variants = [
     { ...f.write, Origin: 'https://evil.example' },
-    { 'X-Douyin-Request': 'workbench', 'Content-Type': 'application/json' },
+    { ...f.write, Origin: 'null' },
+    { 'Content-Type': 'application/json' },
+    { ...f.write, 'X-Douyin-Request': 'other' },
     { ...f.write, 'Sec-Fetch-Site': 'cross-site' },
     { ...f.write, 'Content-Type': 'text/plain' },
     { ...f.write, 'Content-Type': 'application/jsonx' },
@@ -49,6 +51,44 @@ test('cross-origin, absent origin and form submissions never reach pipeline', as
     assert.ok([403, 415].includes(response.status))
   }
   assert.equal(f.calls.length, 0)
+})
+
+test('desktop shell forwards writes without Origin: the request marker alone admits them', async t => {
+  const f = await fixture(t)
+  // protocol.handle never sees the browser's Origin, so a shell write arrives with the marker only
+  const shell = { 'X-Douyin-Request': 'workbench', 'Content-Type': 'application/json' }
+  const created = await fetch(f.url + '/api/keywords', { method: 'POST', headers: shell, body: JSON.stringify({ word: '热玛吉' }) })
+  assert.equal(created.status, 200)
+  const removed = await fetch(f.url + '/api/keywords/3', { method: 'DELETE', headers: shell })
+  assert.equal(removed.status, 200)
+  assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [['POST', '/keywords'], ['DELETE', '/keywords/3']])
+  // a cross-site page cannot obtain the marker without a preflight, and preflights are never approved
+  const preflight = await fetch(f.url + '/api/keywords', { method: 'OPTIONS', headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'x-douyin-request, content-type' } })
+  assert.equal(preflight.status, 403)
+  assert.equal(preflight.headers.get('access-control-allow-origin'), null)
+  assert.equal(f.calls.length, 2)
+})
+
+test('with a host token the header must carry that per-launch token, not the static marker', async t => {
+  const previous = process.env.WORKBENCH_WRITE_TOKEN
+  process.env.WORKBENCH_WRITE_TOKEN = 'launch-token-1'
+  t.after(() => { if (previous === undefined) delete process.env.WORKBENCH_WRITE_TOKEN; else process.env.WORKBENCH_WRITE_TOKEN = previous })
+  const f = await fixture(t)
+  // 旧静态标记不再放行：宿主只认本次启动下发的令牌
+  const stale = await fetch(f.url + '/api/keywords', { method: 'POST', headers: { 'X-Douyin-Request': 'workbench', 'Content-Type': 'application/json' }, body: '{}' })
+  assert.equal(stale.status, 403)
+  assert.equal(f.calls.length, 0)
+  const good = await fetch(f.url + '/api/keywords', { method: 'POST', headers: { 'X-Douyin-Request': 'launch-token-1', 'Content-Type': 'application/json' }, body: JSON.stringify({ word: '热玛吉' }) })
+  assert.equal(good.status, 200)
+  assert.deepEqual(f.calls[0].slice(0, 2), ['POST', '/keywords'])
+})
+
+test('without a host token the static workbench marker keeps admitting writes', async t => {
+  delete process.env.WORKBENCH_WRITE_TOKEN
+  const f = await fixture(t)
+  const response = await fetch(f.url + '/api/keywords', { method: 'POST', headers: { 'X-Douyin-Request': 'workbench', 'Content-Type': 'application/json' }, body: JSON.stringify({ word: '超声炮' }) })
+  assert.equal(response.status, 200)
+  assert.deepEqual(f.calls[0].slice(0, 2), ['POST', '/keywords'])
 })
 
 test('route and query allowlist rejects arbitrary paths, methods, duplicate keys and encoded paths', async t => {

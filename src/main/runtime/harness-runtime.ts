@@ -451,6 +451,76 @@ export function isHarnessStartupProbeHealthy(
   return launchToken !== undefined && status >= 200 && status < 500
 }
 
+/**
+ * Content-Security-Policy for the harness shell page (`dsh-desktop://harness/`).
+ *
+ * The policy below is the strictest combination the current page tolerates.
+ * Each relaxation is a measured dependency of the bundled frontend or of the
+ * DSH runtime serving the page:
+ *
+ * - `script-src 'self' 'unsafe-inline' 'unsafe-eval'`: the DSH runtime
+ *   injects the page's inline boot bootstrap scripts into the HTML it serves
+ *   (build 5 packaged run: hash-pinning them is impossible because they are
+ *   generated per boot, and listing any hash disables `'unsafe-inline'`).
+ *   The real boundary is that the page is first-party content served by the
+ *   local runtime; remote scripts stay blocked because no http(s) script
+ *   source is listed. `'unsafe-eval'` stays because the bundle evaluates
+ *   plugin `__jsExpr` schema expressions through `new Function(...)`;
+ *   dropping it breaks plugin UI bindings.
+ * - `style-src 'self' 'unsafe-inline'`: plugin injections are applied as
+ *   inline `<style>` elements (`createElement('style')` + textContent) and
+ *   React/preload rendering uses inline style attributes.
+ * - `font-src 'self' data:`: the frontend bundle ships an inline woff2 font
+ *   as a data URL (build 5 packaged run).
+ * - `img-src`/`media-src` allow `data:`, `blob:`, `dsh-app:` and web URLs:
+ *   chat markdown and attachment previews accept exactly those schemes
+ *   (`dsh-app://app/api/file?…` resources included).
+ * - `connect-src` additionally allows the loopback harness backend: the
+ *   renderer opens native WebSockets/streams straight at `streamBaseUrl`
+ *   (they bypass protocol.handle), and the backend port is not fixed. The
+ *   IPv6 form `[::1]:*` is rejected by Chromium as an invalid CSP source
+ *   (build 5 packaged run), so loopback by name only.
+ * - `frame-src 'self' dsh-desktop:`: the shell frames desktop-owned pages
+ *   served under the `dsh-desktop://desktop/` origin (safe mode and the
+ *   like; see desktop-protocol.ts).
+ */
+export function harnessShellContentSecurityPolicy(): string {
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: dsh-app: https: http:",
+    "media-src 'self' data: blob: dsh-app: https: http:",
+    "font-src 'self' data:",
+    "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
+    "frame-src 'self' dsh-desktop:",
+    "object-src 'none'",
+    "base-uri 'self'"
+  ].join('; ')
+}
+
+/**
+ * Add the shell Content-Security-Policy to a harness handler's HTML
+ * responses. HTML is where the policy acts (the shell document); API JSON,
+ * scripts and styles pass through untouched. Responses are rebuilt rather
+ * than mutated because protocol.handle responses carry immutable headers.
+ */
+export function withHarnessShellContentSecurityPolicy(
+  handler: (request: Request) => Promise<Response>
+): (request: Request) => Promise<Response> {
+  return async (request) => {
+    const response = await handler(request)
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    if (!contentType.startsWith('text/html')) return response
+    const headers = new Headers(response.headers)
+    // 追加而不是覆盖：插件页自带更严格的 CSP（lib/index.js 的 script-src 'self'），
+    // 多份 CSP 按交集生效；若这里 set 成壳级宽松策略，打包形态下插件页的严格策略
+    // 会被悄悄降级（评审 B1）。
+    headers.append('Content-Security-Policy', harnessShellContentSecurityPolicy())
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+  }
+}
+
 export class HarnessRuntime {
   private child?: HarnessChildProcess
   private logStream?: WriteStream

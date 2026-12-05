@@ -1,0 +1,37 @@
+{
+  "name": "dsh-workbench-socialtask",
+  "version": "1.0.0",
+  "description": "社交任务工作台 —— 在 DSH Desktop 内整页使用 SocialTask（社交任务 SCRM）：登录、人员、内容、批次、工单、SLA 与报表。",
+  "type": "module",
+  "main": "dsh/index.js",
+  "exports": {
+    ".": "./dsh/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh",
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "dsh-desktop-workbenches"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-workbench",
+    "socialtask",
+    "scrm"
+  ],
+  "license": "MIT"
+}

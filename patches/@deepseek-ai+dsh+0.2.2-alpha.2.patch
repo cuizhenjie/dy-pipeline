@@ -16,7 +16,7 @@ diff --git a/node_modules/@deepseek-ai/dsh/package.json b/node_modules/@deepseek
 index b5d412edf3..65e9a2eefd 100644
 --- a/node_modules/@deepseek-ai/dsh/package.json
 +++ b/node_modules/@deepseek-ai/dsh/package.json
-@@ -110,7 +110,19 @@
+@@ -110,7 +110,20 @@
      "@deepseek-ai/dsh-cua-bundle": "0.2.2-alpha.2",
      "@deepseek-ai/dsh-experimental-plugin-market-bundle": "0.2.2-alpha.2",
      "@deepseek-ai/dsh-personalized-recommendations": "0.2.2-alpha.2",
@@ -33,7 +33,8 @@ index b5d412edf3..65e9a2eefd 100644
 +    "react-dom": "18.3.1",
 +    "dsh-desktop-onboarding": "0.1.0",
 +    "dsh-desktop-workbenches": "0.1.0",
-+    "dsh-desktop-office": "0.1.0"
++    "dsh-desktop-office": "0.1.0",
++    "dsh-douyin-pipeline": "0.5.0"
    },
    "devDependencies": {
      "@deepseek-ai/dsh-skill-badge": "0.2.2-alpha.2",
