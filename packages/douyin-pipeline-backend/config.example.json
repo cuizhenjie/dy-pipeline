@@ -1,0 +1,44 @@
+{
+  "collector": {
+    "baseUrl": "http://127.0.0.1:4765",
+    "requestDelayMs": 800,
+    "searchMaxPages": 3,
+    "commentsMaxPages": 25,
+    "repliesMaxPagesPerComment": 2,
+    "maxCommentsWithReplies": 50,
+    "maxWorksPerKeyword": 30,
+    "autoStart": true,
+    "ddrHome": null,
+    "launch": null
+  },
+  "filters": {
+    "publishedWithinDays": 15,
+    "minDiggCount": 50
+  },
+  "bitable": {
+    "enabled": false,
+    "manualEnabled": false,
+    "autoPush": false,
+    "appId": "cli_xxx",
+    "appSecret": "xxx",
+    "appToken": "BascXXX",
+    "createTables": true,
+    "tableNames": { "works": "抖音作品", "keywords": "采集关键词", "jobs": "采集任务" },
+    "tableIds": { "works": "", "keywords": "", "jobs": "" },
+    "pushBatchSize": 100,
+    "pullKeywordsMinutes": 5
+  },
+  "schedule": {
+    "enabled": false,
+    "keywordSearchAt": ["09:30"],
+    "refreshEveryHours": 4,
+    "timeZone": "Asia/Shanghai"
+  },
+  "redfox": {
+    "enabled": false,
+    "apiKey": "",
+    "baseUrl": "https://redfox.hk",
+    "fallbackOnCollectorOffline": false
+  },
+  "server": { "port": 4770 }
+}

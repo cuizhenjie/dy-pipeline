@@ -1,0 +1,425 @@
+import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { pipeline as streamPipeline } from 'node:stream/promises';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { allWorks, createReport, deleteReport, getReport, listReports } from './reports.mjs';
+import { ImportService } from './importService.mjs';
+import { BitableExchange } from './bitableExchange.mjs';
+import { SoyoungService } from './soyoungService.mjs';
+import { RedfoxClient } from './redfoxClient.mjs';
+import { DownloadService } from './downloadService.mjs';
+import { MedAiStudio } from './medAiStudio.mjs';
+
+// 版本号取自项目 package.json，避免硬编码后忘改；读取失败按未知处理。
+const pipelineVersion = (() => {
+  try {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    return JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))?.version ?? '0.0.0';
+  } catch { return '0.0.0'; }
+})();
+
+const fail = (message, status = 400, code = 'invalid_request') => Object.assign(new Error(message), { status, code });
+const string = (value, name, max = 200) => {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) throw fail(`${name} 需要1–${max}个字符`);
+  return value.trim();
+};
+const object = value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('body 需要 JSON 对象');
+  return value;
+};
+const keys = (value, allowed) => {
+  if (Object.keys(value).some(k => !allowed.includes(k))) throw fail('存在不支持的字段');
+};
+function integer(value, fallback, min, max) {
+  if (value == null || value === '') return fallback;
+  if (!/^\d+$/.test(String(value))) throw fail('分页参数必须是整数');
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < min || n > max) throw fail(`参数必须在${min}–${max}之间`);
+  return n;
+}
+function dateBoundary(value, end = false) {
+  if (!value) return '';
+  if (typeof value !== 'string') throw fail('日期必须是字符串');
+  const day = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw fail('日期无效');
+  let text = value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    if (!Number.isFinite(Date.parse(text)) || new Date(text).toISOString().slice(0, 10) !== text) throw fail('日期无效');
+    text += end ? 'T23:59:59.999+08:00' : 'T00:00:00.000+08:00';
+  } else if (!/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(text)) throw fail('日期需要YYYY-MM-DD或带时区的ISO时间');
+  if (!Number.isFinite(Date.parse(text))) throw fail('日期无效');
+  return new Date(text).toISOString();
+}
+export function queryFilters(input) {
+  const source = input.source || 'all';
+  if (!['all', 'internal', 'external'].includes(source)) throw fail('source 需要all/internal/external');
+  const result = { source, since: dateBoundary(input.since), until: dateBoundary(input.until, true) };
+  if (result.since && result.until && result.since > result.until) throw fail('开始时间不能晚于结束时间');
+  if (input.sort && !['id', 'digg_desc', 'engagement_desc', 'published_desc'].includes(input.sort)) throw fail('sort 参数无效');
+  if (input.sort) result.sort = input.sort;
+  for (const key of ['keyword', 'account', 'author', 'url', 'caption']) if (input[key]) result[key] = string(input[key], key, 2048);
+  return result;
+}
+export function toCsv(rows, columns) {
+  const escape = value => {
+    let text = value == null ? '' : Array.isArray(value) ? value.join('; ') : String(value);
+    // Exported public content is data, never spreadsheet formula code.
+    if (/^[\s]*[=+@-]/u.test(text)) text = "'" + text;
+    return /[",\n\r]/u.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return '\ufeff' + [columns.map(c => escape(c.label)).join(','), ...rows.map(row => columns.map(c => escape(row[c.key])).join(','))].join('\r\n');
+}
+const workColumns = [
+  ['aweme_id','作品ID'],['url','作品链接'],['douyin_id','抖音号'],['author_nickname','昵称'],['published_at','发布时间'],['caption','文案'],
+  ['digg_count','点赞量'],['comment_count','评论量'],['collect_count','收藏量'],['share_count','分享量'],['sources','来源'],['keywords','命中关键词'],
+  ['first_collected_at','首次采集时间'],['last_collected_at','最近更新'],['collection_status','采集状态'],['incomplete_flags','不完整说明'],
+].map(([key, label]) => ({ key, label }));
+const commentColumns = [
+  ['platform_cid','平台评论ID'],['cid','本地记录ID'],['work_id','作品ID'],['parent_cid','父评论ID'],['root_comment_id','一级评论ID'],
+  ['reply_to_comment_id','回复目标ID'],['reply_to_name','回复对象昵称'],['content','评论内容'],['published_at','评论时间'],['first_collected_at','首次采集时间'],['last_collected_at','最近采集时间'],
+  ['author_nickname','评论者昵称'],['author_douyin_id','评论者抖音号'],['likes','评论点赞量'],
+  ['collection_status','作品采集状态'],['incomplete_flags','作品不完整说明'],
+].map(([key, label]) => ({ key, label }));
+// 评论宽表导出列：作品级信息冗余展开 + 评论级明细 + 业务标注空列（对齐交付 Excel 字段）。
+// workTags/workLevel/序号由导出分支计算注入 rows。
+const commentExportColumns = [
+  ['export_seq','序号'], ['采集轮次','采集轮次'], ['work_id','作品ID'], ['work_source','作品来源'],
+  ['work_media_type_text','内容类型'], ['work_caption','作品发布文案'], ['work_tags','标签'],
+  ['work_published_at','作品发布时间'], ['work_author_nickname','作者昵称'], ['work_douyin_id','作者抖音号'],
+  ['work_digg_count','作品点赞量'], ['work_comment_count','作品评论量'], ['work_collect_count','作品收藏量'],
+  ['work_share_count','作品分享量'], ['work_play_count','作品播放量'], ['work_url','作品链接'],
+  ['comment_level','评论层级'], ['parent_cid','父评论ID'],
+  ['platform_cid','评论ID'], ['author_nickname','评论人昵称'], ['author_douyin_id','评论人抖音号'],
+  ['content','评论内容'], ['likes','评论点赞量'], ['published_at','评论时间'], ['first_collected_at','采集时间'],
+  ['评论期望收益','评论期望收益'], ['直播链接','直播链接'], ['直播状态','直播状态'], ['性别','性别'],
+  ['医美分类','医美分类'], ['医美评分','医美评分'], ['采意标签','采意标签'], ['认证状态','认证状态'], ['待人工核','待人工核'],
+].map(([key, label]) => ({ key, label }));
+const MEDIA_TYPE_TEXT = { image: '图文笔记', video: '视频' };
+const workTagsOf = caption => (String(caption || '').match(/#[^#\s]+/g) || []).join(' ');
+async function readJson(req, maxBytes=256*1024) {
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw fail('需要application/json', 415);
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw fail('请求正文过大', 413);
+    chunks.push(chunk);
+  }
+  try { return object(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (error) {
+    if (error.status) throw error;
+    throw fail('JSON格式错误');
+  }
+}
+export function startServer({ config, db, runner, bitableSync, bitableExchange, importService, soyoungService, redfoxClient, downloadService, medAiStudio, pay = null, log = console, buildId = null, startedAt = new Date().toISOString(), getSupervisor = null }) {
+  const exchange=bitableExchange??new BitableExchange({config,db});
+  const imports=importService??new ImportService({db,runner,bitable:exchange});
+  const soyoung=soyoungService??new SoyoungService({db,runner,bitableSync});
+  if(!soyoungService) soyoung.seedDefaults();
+  const redfox=redfoxClient??new RedfoxClient({config,db});
+  const downloads=downloadService??new DownloadService({db,config,collector:runner?.collector,redfox});
+  const studio=medAiStudio??new MedAiStudio({db,soyoungService:soyoung});
+  // supervisor 在 main.mjs 里晚于 server 创建，用 late-bound getter 取当前状态。
+  const supervisorStatus = () => {
+    const supervisor = getSupervisor?.();
+    return supervisor?.status() ?? null;
+  };
+  const server = createServer(async (request, response) => {
+    const send = (status, body, headers = {}) => {
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
+      response.end(typeof body === 'string' ? body : JSON.stringify(body));
+    };
+    try {
+      const host = request.headers.host || '';
+      const port = server.address()?.port ?? config.server.port;
+      if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(host)) throw fail('不允许的主机', 403, 'forbidden_host');
+      if (request.headers.origin && request.headers.origin !== `http://${host}`) throw fail('不允许跨源请求', 403, 'forbidden_origin');
+      if (request.headers['sec-fetch-site'] === 'cross-site') throw fail('不允许跨站请求', 403, 'forbidden_origin');
+      const secret = config.server.apiToken || process.env.PIPELINE_API_TOKEN;
+      if (secret) {
+        const actual = Buffer.from(request.headers.authorization || '');
+        const expected = Buffer.from(`Bearer ${secret}`);
+        if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw fail('管道认证失败', 401, 'unauthorized');
+      }
+      const url = new URL(request.url, `http://${host}`), pathname = url.pathname, method = request.method;
+      const params = Object.fromEntries(url.searchParams);
+      const csv = (rows, columns, filename) => send(200, toCsv(rows, columns), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });
+      if (method === 'GET' && pathname === '/pay/status') return send(200, pay?.status?.() ?? { enabled: false });
+      if (method === 'GET' && pathname === '/health') {
+        let collector = 'unreachable';
+        try { await runner.collector.health(); collector = 'ok'; } catch { /* Explicit offline state. */ }
+        // supervisor 缺席（测试/--once/托管被关闭）时给出 disabled 形状，字段保持稳定。
+        const collectorDetail = supervisorStatus() ?? { mode: 'disabled', healthy: collector === 'ok', restarts: 0, lastError: null, hint: null };
+        return send(200, { ok: true, collector, collectorDetail, apiVersion: 2,
+          startedAt, buildId,
+          bitable: bitableSync?.enabled() ? bitableSync.tables ? 'ok' : 'pending' : 'disabled',
+          keywordMode: bitableSync?.enabled() ? 'bitable' : 'local', keywords: db.listEnabledKeywords().length,
+          pipelineVersion, collection: runner.status?.() ?? { paused: false },
+          redfox: redfox.status(), soyoungItems: db.listSoyoungItems({ limit: 1000 }).length });
+      }
+      if(method==='GET'&&pathname==='/integrations/bitable/status') return send(200,exchange.status());
+      if(method==='POST'&&pathname==='/bitable/schema') {
+        const body=await readJson(request);keys(body,['url','tableId']);return send(200,await exchange.schema(body));
+      }
+      if(method==='GET'&&pathname==='/imports')return send(200,{imports:imports.list()});
+      if(method==='POST'&&pathname==='/imports/excel/preview') {
+        const body=await readJson(request,3*1024*1024);keys(body,['filename','contentBase64','sheet','headerRow','mapping']);return send(201,await imports.excel(body));
+      }
+      if(method==='POST'&&pathname==='/imports/bitable/preview') {
+        const body=await readJson(request);keys(body,['url','tableId','mapping']);return send(201,await imports.bitablePreview(body));
+      }
+      const imported=pathname.match(/^\/imports\/([0-9a-f-]{36})(?:\/(remap|commit))?$/);
+      if(imported) {
+        if(method==='GET'&&!imported[2])return send(200,imports.get(imported[1]));
+        if(method==='POST'&&imported[2]){
+          const body=await readJson(request);
+          if(imported[2]==='commit'){keys(body,[]);return send(202,imports.commit(imported[1]));}
+          keys(body,['mapping','sheet','headerRow']);return send(201,await imports.remap(imported[1],body));
+        }
+      }
+      if(method==='POST'&&pathname==='/writebacks/preview') {
+        const body=await readJson(request);keys(body,['url','tableId','workIdField','fields','workIds','importId']);
+        const sourceImport=body.importId?imports.getWritebackSource(string(body.importId,'importId',36)):undefined;
+        return send(201,await exchange.previewWriteback(body,sourceImport));
+      }
+      const writeback=pathname.match(/^\/writebacks\/([0-9a-f-]{36})(?:\/(execute))?$/);
+      if(writeback){
+        if(method==='POST'&&writeback[2]){keys(await readJson(request),[]);return send(200,await exchange.executeWriteback(writeback[1]));}
+        if(method==='GET'&&!writeback[2]){const result=exchange.getWriteback(writeback[1]);return result?send(200,result):send(404,{error:'writeback_not_found'});}
+      }
+      if(method==='GET'&&pathname==='/accounts') {
+        const source=params.source??'all';if(!['all','internal','external'].includes(source))throw fail('来源筛选无效');
+        const f={source,...(params.q?{q:string(params.q,'q',200)}:{})};const limit=integer(params.limit,30,1,1000),offset=integer(params.offset,0,0,100000000);
+        return send(200,{accounts:db.listAccounts({...f,limit,offset}),total:db.countAccounts(f),limit,offset});
+      }
+      if(method==='GET'&&pathname==='/comments') {
+        const f={level:params.level??'all',since:dateBoundary(params.since),until:dateBoundary(params.until,true)};
+        if(!['all','primary','reply'].includes(f.level))throw fail('评论层级筛选无效');
+        if(f.since&&f.until&&f.since>f.until)throw fail('开始日期不能晚于截止日期');
+        if(params.workId){if(!/^\d{5,30}$/.test(params.workId))throw fail('作品ID无效');f.workId=params.workId;}
+        for(const key of ['account','q'])if(params[key])f[key]=string(params[key],key,200);
+        if(params.format==='csv'){
+          const rows=[];for(let offset=0;;offset+=1000){const part=db.queryComments({...f,limit:1000,offset});rows.push(...part);if(part.length<1000)break;}
+          return csv(rows,commentColumns,'comments.csv');
+        }
+        if(params.format==='fullcsv'){
+          // 搜索条件下全量宽表导出：作品级字段冗余展开 + 评论级明细 + 业务标注空列
+          const rows=[];for(let offset=0;;offset+=1000){const part=db.queryComments({...f,limit:1000,offset});rows.push(...part);if(part.length<1000)break;}
+          const decorated=rows.map((row,index)=>({...row,
+            export_seq:index+1, 采集轮次:'',
+            work_media_type_text: MEDIA_TYPE_TEXT[row.work_media_type] || row.work_media_type || '',
+            work_tags: workTagsOf(row.work_caption),
+            comment_level: row.parent_cid ? '二级回复' : '一级评论',
+            评论期望收益:'', 直播链接:'', 直播状态:'', 性别:'', 医美分类:'', 医美评分:'', 采意标签:'', 认证状态:'', 待人工核:'',
+          }));
+          return csv(decorated,commentExportColumns,`comments-full-${new Date().toISOString().slice(0,10)}.csv`);
+        }
+        const limit=integer(params.limit,30,1,1000),offset=integer(params.offset,0,0,100000000);
+        return send(200,{comments:db.queryComments({...f,limit,offset}),total:db.countComments(f),limit,offset});
+      }
+      // 删除单条本地评论（只删本地库记录，不动抖音平台上的评论）
+      const commentSingle = pathname.match(/^\/comments\/([A-Za-z0-9_-]{1,128})$/);
+      if (method === 'DELETE' && commentSingle) {
+        const result = db.deleteComment(commentSingle[1]);
+        if (!result.deleted) throw fail(result.reason || '评论不存在', 404, 'comment_not_found');
+        return send(200, { ok: true, deleted: result.cid, work_id: result.work_id, author_nickname: result.author_nickname, content: result.content, children_removed: result.children_removed });
+      }
+      // 按作品清空本地评论
+      const workComments = pathname.match(/^\/works\/(\d{5,30})\/comments$/);
+      if (method === 'DELETE' && workComments) {
+        if (!db.getWork(workComments[1])) throw fail('作品不存在', 404, 'work_not_found');
+        const result = db.deleteCommentsByWork(workComments[1]);
+        return send(200, { ok: true, deleted: result.deleted, work_id: result.work_id });
+      }
+
+      if (method === 'GET' && pathname === '/jobs') return send(200, { jobs: db.listJobs(integer(params.limit, 50, 1, 1000)) });
+      if (method === 'POST' && pathname === '/jobs/resume') {
+        const body = await readJson(request); keys(body, []);
+        return send(200, { ok: true, ...runner.resume() });
+      }
+      const control = pathname.match(/^\/jobs\/([0-9a-f-]{36})\/(pause|resume|terminate)$/);
+      if (method === 'POST' && control) {
+        keys(await readJson(request), []);
+        return send(200, { job: runner.control(control[1], control[2]) });
+      }
+      const job = pathname.match(/^\/jobs\/([0-9a-f-]{36})$/);
+      if (method === 'GET' && job) { const result = db.getJob(job[1]); return result ? send(200, result) : send(404, { error: 'job_not_found' }); }
+      if (method === 'DELETE' && job) return send(200, runner.deleteJob(job[1]));
+      const action = pathname.match(/^\/jobs\/(keyword-search|link-import|refresh)$/);
+      if (method === 'POST' && action) {
+        // 收费闸门：关键词搜索与矩阵导入计费，refresh 不计；配置不完整或权益不可用时失败关闭。
+        if (action[1] !== 'refresh' && pay?.enabled) {
+          const gate = await pay.submissionGate();
+          if (gate) return send(gate.status, gate.body);
+        }
+        const body = await readJson(request);
+        let result;
+        if (action[1] === 'keyword-search') {
+          keys(body, ['keyword']);
+          result = runner.startKeywordSearch(body.keyword == null ? null : string(body.keyword, 'keyword'));
+        } else if (action[1] === 'link-import') {
+          keys(body, ['links']);
+          if (!Array.isArray(body.links) || !body.links.length || body.links.length > 1000) throw fail('links需要1–1000条链接');
+          result = runner.startLinkImport(body.links.map(link => string(link, 'link', 4096)));
+        } else {
+          keys(body, ['scope', 'ids']);
+          const scope = body.scope ?? 'internal';
+          if (!['internal','external','all'].includes(scope)) throw fail('scope无效');
+          if (body.ids !== undefined && (!Array.isArray(body.ids) || body.ids.length > 1000 || body.ids.some(id => typeof id !== 'string' || !/^\d{5,30}$/.test(id)))) throw fail('ids需要作品ID数组');
+          result = runner.startRefresh({ scope, ids: body.ids ?? [] });
+        }
+        return send(202, result);
+      }
+      if (method === 'GET' && pathname === '/keywords') return send(200, { keywords: db.listKeywords(), mode: bitableSync?.enabled() ? 'bitable' : 'local' });
+      const keyword = pathname.match(/^\/keywords\/(\d+)$/);
+      if ((pathname === '/keywords' && method === 'POST') || (keyword && ['PATCH','DELETE'].includes(method))) {
+        if (bitableSync?.enabled()) throw fail('关键词由飞书管理，请在多维表格修改后同步', 409, 'keyword_source_managed');
+        if (method === 'DELETE') {
+          if (!db.archiveKeyword(Number(keyword[1]))) throw fail('关键词不存在', 404);
+        } else {
+          const body = await readJson(request); keys(body, ['word','enabled']);
+          if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw fail('enabled需要布尔值');
+          const changes = { ...body };
+          if (method === 'POST' || body.word !== undefined) changes.word = string(body.word, 'word');
+          if (method === 'POST') db.insertKeyword(changes.word, { enabled: changes.enabled !== false });
+          else if (!db.updateKeyword(Number(keyword[1]), changes)) throw fail('关键词不存在', 404);
+        }
+        return send(200, { ok: true, keywords: db.listKeywords() });
+      }
+      if (method === 'GET' && pathname === '/works') {
+        const filters = queryFilters(params);
+        if (params.format === 'csv') return csv(allWorks(db, filters), workColumns, 'works.csv');
+        const limit = integer(params.limit, 50, 1, 1000), offset = integer(params.offset, 0, 0, 100000000);
+        return send(200, { works: db.listWorks({ ...filters, limit, offset }), total: db.countWorks(filters), limit, offset });
+      }
+      const workSingle = pathname.match(/^\/works\/(\d{5,30})$/);
+      if (method === 'GET' && workSingle) {
+        const row = db.getWork(workSingle[1]);
+        if (!row) throw fail('作品不存在', 404, 'work_not_found');
+        return send(200, row);
+      }
+      if (method === 'DELETE' && workSingle) {
+        const result = db.deleteWork(workSingle[1]);
+        if (!result.deleted) throw fail('作品不存在', 404, 'work_not_found');
+        return send(200, { ok: true, deleted: result.aweme_id, caption: result.caption });
+      }
+      const comments = pathname.match(/^\/works\/(\d{5,30})\/comments(\.csv)?$/);
+      if (method === 'GET' && comments) {
+        const work = db.getWork(comments[1]);
+        if (!work) throw fail('作品不存在', 404, 'work_not_found');
+        const rows = db.listComments(comments[1]);
+        return comments[2] ? csv(rows.map(row => ({ ...row, collection_status: work.collection_status ?? 'unknown', incomplete_flags: work.incomplete_flags })), commentColumns, `comments-${comments[1]}.csv`) : send(200, { work_id: comments[1], comments: rows, collection_status: work.collection_status, incomplete_flags: work.incomplete_flags });
+      }
+      if (method === 'GET' && pathname === '/reports') return send(200, { reports: listReports(db) });
+      if (method === 'POST' && pathname === '/reports') {
+        const body = await readJson(request); keys(body, ['title','source','since','until']);
+        return send(201, createReport(db, queryFilters(body), body.title === undefined ? '抖音内容复盘' : string(body.title, 'title', 120)));
+      }
+      const report = pathname.match(/^\/reports\/([0-9a-f-]{36})$/);
+      if (method === 'GET' && report) { const result = getReport(db, report[1]); return result ? send(200, result) : send(404, { error: 'report_not_found' }); }
+      if (method === 'DELETE' && report) {
+        const result = deleteReport(db, report[1]);
+        if (!result.deleted) return send(404, { error: 'report_not_found' });
+        return send(200, { ok: true, deleted: result.id });
+      }
+      if (method === 'POST' && ['/bitable/pull-keywords','/bitable/push-works'].includes(pathname)) {
+        const body = await readJson(request); keys(body, []);
+        if (!bitableSync?.enabled()) throw fail('未开启飞书同步', 409, 'sync_disabled');
+        return send(200, pathname.endsWith('pull-keywords') ? { pulled: await bitableSync.pullKeywords() } : { pushed: await bitableSync.pushWorks() });
+      }
+      if (method === 'GET' && pathname === '/soyoung/items') {
+        const limit = integer(params.limit, 100, 1, 500);
+        const kind = params.kind || 'all';
+        if (!['all', 'project', 'product'].includes(kind)) throw fail('kind 仅支持 all/project/product');
+        const category = params.category || 'all';
+        const q = params.q ? string(params.q, 'q', 200) : '';
+        return send(200, { items: soyoung.list({ kind, category, q, limit }) });
+      }
+      if (method === 'POST' && pathname === '/soyoung/parse') {
+        const body = await readJson(request); keys(body, ['url', 'text', 'kind', 'category']);
+        const parsed = await soyoung.parseFromUrlOrText(body);
+        return send(parsed.ok ? 200 : 422, parsed);
+      }
+      if (method === 'POST' && pathname === '/soyoung/seed-keywords') {
+        const body = await readJson(request); keys(body, ['slugs', 'customWords', 'autoSearch']);
+        return send(200, soyoung.seedKeywords(body));
+      }
+      if (method === 'POST' && pathname === '/redfox/search') {
+        const body = await readJson(request); keys(body, ['keyword', 'mode', 'sortType', 'offset', 'confirmMetered']);
+        if (body.confirmMetered !== true) throw fail('RedFox 为外部计费通道，需传入 confirmMetered: true 确认执行', 400, 'confirm_required');
+        return send(200, await redfox.searchHotWorks(body));
+      }
+      if (method === 'GET' && pathname === '/downloads') {
+        const limit = integer(params.limit, 50, 1, 200);
+        if (params.workId && !/^\d{5,30}$/.test(params.workId)) throw fail('workId 格式无效');
+        return send(200, { downloads: downloads.list({ workId: params.workId || null, limit }) });
+      }
+      if (method === 'POST' && pathname === '/downloads') {
+        const body = await readJson(request); keys(body, ['workId', 'url', 'channel']);
+        return send(202, { download: await downloads.enqueue(body) });
+      }
+      const downloadFile = pathname.match(/^\/downloads\/([0-9a-f-]{36})\/file$/);
+      if (method === 'GET' && downloadFile) {
+        const { row, size, stream } = await downloads.openStream(downloadFile[1]);
+        response.writeHead(200, {
+          'Content-Type': row.mime_type || 'application/octet-stream',
+          'Content-Length': String(size),
+          'Content-Disposition': `attachment; filename="${row.file_name || `${row.download_id}.mp4`}"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        await streamPipeline(stream, response);
+        return;
+      }
+      const downloadSingle = pathname.match(/^\/downloads\/([0-9a-f-]{36})$/);
+      if (downloadSingle) {
+        if (method === 'GET') {
+          const item = downloads.get(downloadSingle[1]);
+          return item ? send(200, { download: item }) : send(404, { error: 'download_not_found' });
+        }
+        if (method === 'DELETE') return send(200, await downloads.remove(downloadSingle[1]));
+      }
+      if (method === 'GET' && pathname === '/studio/blueprints') {
+        const limit = integer(params.limit, 50, 1, 200);
+        const kind = params.kind || 'all';
+        if (!['all', 'hook_lab', 'topic_radar', 'clone_plan'].includes(kind)) throw fail('kind 参数无效');
+        if (params.workId && !/^\d{5,30}$/.test(params.workId)) throw fail('workId 格式无效');
+        return send(200, { blueprints: db.listBlueprints({ kind, workId: params.workId || null, limit }) });
+      }
+      const blueprintSingle = pathname.match(/^\/studio\/blueprints\/([0-9a-f-]{36})$/);
+      if (blueprintSingle) {
+        if (method === 'GET') {
+          const bp = db.getBlueprint(blueprintSingle[1]);
+          return bp ? send(200, { blueprint: bp }) : send(404, { error: 'blueprint_not_found' });
+        }
+        if (method === 'DELETE') {
+          const del = db.deleteBlueprint(blueprintSingle[1]);
+          return del.deleted ? send(200, { ok: true, ...del }) : send(404, { error: 'blueprint_not_found' });
+        }
+      }
+      if (method === 'POST' && pathname === '/studio/hook-lab') {
+        const body = await readJson(request); keys(body, ['workId', 'customCaption', 'soyoungSlug']);
+        return send(201, { blueprint: studio.createHookLab(body) });
+      }
+      if (method === 'POST' && pathname === '/studio/topic-radar') {
+        const body = await readJson(request); keys(body, ['category', 'soyoungSlugs', 'keyword', 'limit']);
+        return send(201, { blueprint: studio.createTopicRadar(body) });
+      }
+      if (method === 'POST' && pathname === '/studio/clone-plan') {
+        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona']);
+        return send(201, { blueprint: studio.createClonePlan(body) });
+      }
+      if (method === 'POST' && pathname === '/studio/compliance-check') {
+        const body = await readJson(request); keys(body, ['text']);
+        return send(200, studio.checkCompliance(string(body.text, 'text', 20_000)));
+      }
+      return send(404, { error: 'not_found', message: '管道服务未提供该接口。若管道进程早于当前代码启动，请重启管道服务后重试。' });
+    } catch (error) {
+      const unique = String(error.message).includes('UNIQUE constraint');
+      return send(unique ? 409 : error.status ?? 500, { error: unique ? 'already_exists' : error.code ?? 'internal_error', message: unique ? '关键词已存在（包括已归档记录）' : error.message });
+    }
+  });
+  server.listen(config.server.port, '127.0.0.1', () => log.log(`[server] 管道 API: http://127.0.0.1:${server.address().port}`));
+  return server;
+}
