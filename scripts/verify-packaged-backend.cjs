@@ -83,12 +83,27 @@ function sourceFiles(root, prefix = '') {
   })
 }
 
+/**
+ * asar's getFile splits the lookup on `path.sep` only. `listPackage` builds
+ * those paths with `path.join`, so a Windows archive listing is backslashes.
+ * A forward-slash lookup then misses `package.json` and throws "was not found".
+ */
+function asarStatPath(relative, separator = path.sep) {
+  return relative.split('/').join(separator)
+}
+
 /** Whether the archive holds `relative` as its own regular file. */
 function packedFile(entries, archive, relative) {
   if (!entries.has(relative)) return false
-  const info = asar.statFile(archive, relative, false)
-  if (info.link !== undefined || !('size' in info)) return false
-  return !info.unpacked || fs.existsSync(path.join(`${archive}.unpacked`, relative))
+  let info
+  try {
+    info = asar.statFile(archive, asarStatPath(relative), false)
+  } catch {
+    return false
+  }
+  if (!info || info.link !== undefined || !('size' in info)) return false
+  const unpacked = path.join(`${archive}.unpacked`, ...relative.split('/'))
+  return !info.unpacked || fs.existsSync(unpacked)
 }
 
 function verifyPackagedBackendLayout(resourcesDir, pluginSource = PLUGIN_SOURCE) {
@@ -127,4 +142,4 @@ function verifyPackagedBackend(context) {
   console.log('Packaged app tree contains no runtime secrets')
 }
 
-module.exports = { verifyPackagedBackend, verifyPackagedBackendLayout, verifyNoRuntimeSecrets }
+module.exports = { asarStatPath, verifyPackagedBackend, verifyPackagedBackendLayout, verifyNoRuntimeSecrets }
