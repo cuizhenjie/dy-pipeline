@@ -138,22 +138,66 @@ export function isPortFree(port: number, host = '127.0.0.1'): Promise<boolean> {
   })
 }
 
+// 插件未拿到 PIPELINE_BASE_URL 时使用的端口，必须和 packages/dsh-douyin-pipeline/lib/pipeline.js 的默认值一致。
+export const PIPELINE_DEFAULT_PORT = 4770
+
 // 首选端口被外部占用（如本机 launchd 服务）时的回退跨度：依次探测首选+1..+19。
 export const PIPELINE_PORT_FALLBACK_SPAN = 19
 
+// 健康探测与终止的时间预算。Harness 等待端口决定的时间必须盖住探测，
+// 但不能按终止宽限来等：端口在 SIGTERM 之前就公布。
+export const PIPELINE_HEALTH_PROBE_TIMEOUT_MS = 1_500
+export const PIPELINE_TERMINATE_GRACE_MS = 8_000
+export const PIPELINE_TERMINATE_KILL_WAIT_MS = 2_000
+// 两次失败探测 + 余量。终止宽限不计入：见 adoptOrSpawn。
+export const PIPELINE_PORT_DECISION_BUDGET_MS = PIPELINE_HEALTH_PROBE_TIMEOUT_MS * 2 + 5_000
+
+export function isSelectablePipelinePort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535
+}
+
 // 端口选择：首选端口被占时依次探测首选+1..+span，返回第一个空闲端口；都不可用返回 undefined。
 // isFree 可注入便于单测；生产路径用 isPortFree 真实探测。每次选择都从首选端口重新开始，
-// 因此首选端口重新空闲时自然回落到它（端口漂移不粘滞）。
+// 因此首选端口重新空闲时自然回落到它（端口漂移不粘滞）。超过 65535 的偏移不再探测。
 export async function choosePipelinePort(
   preferred: number,
   isFree: (port: number) => Promise<boolean> = isPortFree,
   span = PIPELINE_PORT_FALLBACK_SPAN
 ): Promise<number | undefined> {
+  if (!isSelectablePipelinePort(preferred)) return undefined
   if (await isFree(preferred)) return preferred
   for (let offset = 1; offset <= span; offset += 1) {
-    if (await isFree(preferred + offset)) return preferred + offset
+    const port = preferred + offset
+    if (!isSelectablePipelinePort(port)) break
+    if (await isFree(port)) return port
   }
   return undefined
+}
+
+// 已经告诉 Harness 的端口必须沿用。首选端口后来空出来也不能改口，
+// 否则 PIPELINE_BASE_URL 会指向一个没有管道的端口。
+export async function nextPipelinePort(
+  published: number | undefined,
+  preferred: number,
+  isFree: (port: number) => Promise<boolean> = isPortFree
+): Promise<number | undefined> {
+  if (published !== undefined) {
+    if (!isSelectablePipelinePort(published)) return undefined
+    return (await isFree(published)) ? published : undefined
+  }
+  return choosePipelinePort(preferred, isFree)
+}
+
+// 管道子进程会连外网、跑采集器。父进程的写令牌和模型密钥不能跟过去。
+export const PIPELINE_CHILD_ENV_DENY = ['WORKBENCH_WRITE_TOKEN', 'MINIMAX_CN_API_KEY'] as const
+
+export function pipelineChildEnvironment(
+  parent: NodeJS.ProcessEnv,
+  overrides: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...parent }
+  for (const key of PIPELINE_CHILD_ENV_DENY) delete env[key]
+  return { ...env, ...overrides }
 }
 
 // status 暴露的端口：本次会话实际端口（接管/回退选定）优先，未解析时回落配置端口。
@@ -236,8 +280,8 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-// 终止管道进程组并等待退出（8 秒后 SIGKILL）。pid 必须先通过正整数校验。
-export async function terminatePipelineProcess(pid: number, graceMs = 8_000): Promise<void> {
+// 终止管道进程组并等待退出（宽限后 SIGKILL）。pid 必须先通过正整数校验。
+export async function terminatePipelineProcess(pid: number, graceMs = PIPELINE_TERMINATE_GRACE_MS): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) return
   // 用布尔量而不是直接比较 platform：避免 TS 对字面量联合类型过度收窄。
   const isWindows = process.platform === 'win32'
@@ -260,7 +304,7 @@ export async function terminatePipelineProcess(pid: number, graceMs = 8_000): Pr
   try {
     if (!isWindows) process.kill(-pid, 'SIGKILL')
   } catch { /* 进程组已退出 */ }
-  const killDeadline = Date.now() + 2_000
+  const killDeadline = Date.now() + PIPELINE_TERMINATE_KILL_WAIT_MS
   while (Date.now() < killDeadline) {
     if (!pipelinePidAlive(pid)) return
     await sleep(200)

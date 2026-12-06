@@ -12,8 +12,13 @@ import {
   effectivePipelinePort,
   isPortFree,
   isRemoteUpToDate,
+  nextPipelinePort,
   normalizePort,
   parseProcessesFile,
+  PIPELINE_DEFAULT_PORT,
+  PIPELINE_HEALTH_PROBE_TIMEOUT_MS,
+  PIPELINE_PORT_DECISION_BUDGET_MS,
+  pipelineChildEnvironment,
   resolveDdrEnv
 } from '../src/main/backend-service-helpers'
 
@@ -38,6 +43,40 @@ describe('douyin-pipeline self-contained backend and plugin integration', () => 
     )
     const winMain = 'C:\\Program Files\\3COOL\\3COOL.exe'
     expect(electronNodeExecutable(winMain, 'win32')).toBe(winMain)
+  })
+})
+
+describe('pipeline child environment', () => {
+  it('drops the workbench token and MiniMax key, and still passes pipeline overrides', () => {
+    const env = pipelineChildEnvironment({
+      PATH: '/usr/bin',
+      WORKBENCH_WRITE_TOKEN: 'launch-token',
+      MINIMAX_CN_API_KEY: 'sk-test',
+      PIPELINE_BASE_URL: 'http://127.0.0.1:4771'
+    }, {
+      ELECTRON_RUN_AS_NODE: '1',
+      REDFOX_API_KEY: 'rf-key'
+    })
+    expect(env.PATH).toBe('/usr/bin')
+    expect(env.PIPELINE_BASE_URL).toBe('http://127.0.0.1:4771')
+    expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
+    expect(env.REDFOX_API_KEY).toBe('rf-key')
+    expect(env.WORKBENCH_WRITE_TOKEN).toBeUndefined()
+    expect(env.MINIMAX_CN_API_KEY).toBeUndefined()
+  })
+
+  it('waits longer than two health probes and wires that budget into startup', async () => {
+    expect(PIPELINE_PORT_DECISION_BUDGET_MS).toBeGreaterThan(PIPELINE_HEALTH_PROBE_TIMEOUT_MS * 2)
+    expect(PIPELINE_DEFAULT_PORT).toBe(4770)
+    const main = await readFile(join(projectRoot, 'src/main/index.ts'), 'utf8')
+    const preload = await readFile(join(projectRoot, 'src/preload/index.ts'), 'utf8')
+    const plugin = await readFile(join(projectRoot, 'packages/dsh-douyin-pipeline/lib/pipeline.js'), 'utf8')
+    expect(main).toContain('PIPELINE_PORT_DECISION_BUDGET_MS')
+    expect(main).toContain('lockHarnessPort(PIPELINE_DEFAULT_PORT)')
+    expect(main).not.toContain('setTimeout(resolve, 5000)')
+    expect(preload).not.toContain('backend:configure')
+    expect(preload).toContain("ipcRenderer.invoke('backend:stop')")
+    expect(plugin).toContain(`http://127.0.0.1:${PIPELINE_DEFAULT_PORT}`)
   })
 })
 
@@ -201,6 +240,15 @@ describe('backend-service pipeline port fallback', () => {
     expect(await choosePipelinePort(port)).toBe(port)
   })
 
+  it('keeps a published port even when the preferred port is free, and never scans past 65535', async () => {
+    const preferredFree = async (port: number) => port === 4770
+    expect(await nextPipelinePort(4771, 4770, preferredFree)).toBeUndefined()
+    expect(await nextPipelinePort(4771, 4770, async (port) => port === 4771)).toBe(4771)
+    expect(await nextPipelinePort(undefined, 4770, async () => true)).toBe(4770)
+    expect(await choosePipelinePort(65535, async () => true)).toBe(65535)
+    expect(await choosePipelinePort(65530, async (port) => port > 65535)).toBeUndefined()
+  })
+
   it('scans preferred+1..preferred+span in order and gives up when all are busy', async () => {
     // 首选空闲直接用它
     expect(await choosePipelinePort(4770, async () => true)).toBe(4770)
@@ -277,5 +325,26 @@ describe('backend-service chosenPort persistence and status port', () => {
     expect(saved.enabled).toBe(false)
     expect(saved.pipelinePort).toBe(4770)
     expect('chosenPort' in saved).toBe(false)
+  })
+
+  it('rejects backend IPC when the sender guard throws', async () => {
+    const { setBackendIpcGuard } = await import('../src/main/backend-service')
+    setBackendIpcGuard(() => { throw new Error('untrusted backend ipc') })
+    try {
+      const handler = electronMock.ipcHandlers.get('backend:status')
+      expect(() => { handler?.({}) }).toThrow(/untrusted backend ipc/)
+    } finally {
+      setBackendIpcGuard(() => {})
+    }
+  })
+
+  it('locks the port the harness fell back to and ignores a later port', async () => {
+    const { backendService } = await import('../src/main/backend-service')
+    backendService.lockHarnessPort(4774)
+    expect(backendService.activePipelinePort()).toBe(4774)
+    backendService.lockHarnessPort(4775)
+    expect(backendService.activePipelinePort()).toBe(4774)
+    const saved = JSON.parse(await readFile(settingsFile, 'utf8'))
+    expect(saved.chosenPort).toBe(4774)
   })
 })
