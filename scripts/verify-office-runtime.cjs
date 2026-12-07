@@ -37,7 +37,19 @@ async function verifyOfficeRuntime(resources, executable, smokeScript = path.joi
 async function afterPack(context) {
   const product = context.packager.appInfo.productFilename
   const contents = path.join(context.appOutDir, `${product}.app`, 'Contents')
-  const resources = process.platform === 'darwin' ? path.join(contents, 'Resources') : path.join(context.appOutDir, 'resources')
+  // 资源目录按打包目标平台计算，不是构建机平台（交叉编译时两者不同）。
+  const resources = context.electronPlatformName === 'darwin' ? path.join(contents, 'Resources') : path.join(context.appOutDir, 'resources')
+  // 交叉编译（如在 macOS 上出 Windows 包）时，Office 冒烟测试要在目标平台执行
+  // （Windows 包带 python.exe，无法在 macOS 运行）。这里只做结构校验：清单可读、
+  // 平台字段与目标一致、关键运行时在位；执行级冒烟交由目标平台的运行承担。
+  if (context.electronPlatformName !== process.platform) {
+    const payload = path.join(resources, 'office-runtime', 'primary-runtime')
+    const metadata = JSON.parse(await fs.readFile(path.join(payload, 'runtime.json'), 'utf8'))
+    if (metadata.platform !== context.electronPlatformName) throw new Error(`Office runtime manifest platform ${metadata.platform} does not match the packaging target ${context.electronPlatformName}`)
+    await fs.access(path.join(payload, 'dependencies', 'python', 'python.exe'))
+    console.log('Packaged Office payload structurally verified (cross-compile): the execution smoke runs on the target platform')
+    return
+  }
   const executable = process.platform === 'darwin'
     ? path.join(contents, 'Frameworks', `${product} Helper.app`, 'Contents', 'MacOS', `${product} Helper`)
     : path.join(context.appOutDir, `${product}.exe`)

@@ -149,8 +149,17 @@ async function verifyPackagedHarness(context) {
   const executable = context.electronPlatformName === 'darwin'
     ? path.join(contents, 'Frameworks', `${product} Helper.app`, 'Contents', 'MacOS', `${product} Helper`)
     : path.join(context.appOutDir, `${product}.exe`)
+  // 交叉编译（如在 macOS 上出 Windows 包）时目标二进制无法在本机运行（Windows PE → ENOEXEC）。
+  // windows-directory-installer 的设计就允许在 macOS 上出 Windows 包，所以这里改用构建机的
+  // Electron 以同样的 ELECTRON_RUN_AS_NODE 方式跑自校验：依赖闭包、bootstrap 注册与 Harness
+  // 引导都是跨平台 JS，内容校验不受影响；平台相关的最终验证由目标平台的运行承担。
+  const cross = context.electronPlatformName !== process.platform
+  const runner = cross ? require('electron') : executable
+  if (cross) console.log(`[verify-packaged-harness] cross-compiling for ${context.electronPlatformName}: verifying with the build host's Electron`)
   try {
-    const { stdout, stderr } = await promisify(execFile)(executable, [__filename, '--verify-runtime', path.join(resources, 'app.asar'), resources, executable], {
+    // 引导探活的 executable 参数同样换成宿主 Electron：verifyHarness 只是把它当 Node
+    // 启动打包内的跨平台 JS（harness-node-entry.mjs + app.asar 里的入口）。
+    const { stdout, stderr } = await promisify(execFile)(runner, [__filename, '--verify-runtime', path.join(resources, 'app.asar'), resources, runner], {
       cwd: context.appOutDir, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       timeout: 120_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true
     })
