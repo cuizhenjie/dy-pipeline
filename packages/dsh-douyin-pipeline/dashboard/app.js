@@ -35,7 +35,14 @@ let jobDetailId = null, jobIntent = null
 const exchange = createExchange({ request, withBusy, announce, reportError, showView: navigate, askConfirmComment })
 const medStudio = createMedStudio({ request, withBusy, announce, reportError, showView: navigate })
 
-function announce(message) { $('notice-text').textContent = message; $('notice').hidden = false }
+// 提示条 10 秒自动消失：announce 重置计时；手动关闭也清计时器，避免把之后的新提示提前关掉。
+let noticeTimer = null
+function announce(message) {
+  $('notice-text').textContent = message
+  $('notice').hidden = false
+  clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => { $('notice').hidden = true }, 10_000)
+}
 function reportError(error) {
   if (error.name === 'AbortError' || state.stopped) return
   $('error-text').textContent = error.message || '操作失败，请重试。'
@@ -673,7 +680,7 @@ const reload = async () => { await loadBackendControls(); await loadHealth(); aw
 $('refresh-page').addEventListener('click', event => withBusy(event.currentTarget, reload))
 $('version-reload').addEventListener('click', event => withBusy(event.currentTarget, reload))
 $('reload-tasks').addEventListener('click', event => withBusy(event.currentTarget, loadTasks))
-$('close-notice').addEventListener('click', () => { $('notice').hidden = true })
+$('close-notice').addEventListener('click', () => { $('notice').hidden = true; clearTimeout(noticeTimer) })
 $('close-error').addEventListener('click', () => { $('error-banner').hidden = true })
 $('detail-close').addEventListener('click', () => detailModal.close())
 $('detail-dialog').addEventListener('close', () => { jobDetailId = null; state.commentWorkId = null; state.dialogRevision++ })

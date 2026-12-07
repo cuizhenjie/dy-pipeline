@@ -356,3 +356,15 @@ test('失败任务的同一条提示只渲染一次', async () => {
   // 旧的两段式内联渲染不应残留在完整表格行里。
   assert.doesNotMatch(app, /flagList\(job\.incomplete_flags\)\.map\(flag => `<small>\$\{Reason/)
 })
+
+test('提示条 10 秒自动消失，主容器不再把横幅行拉伸到半屏', async () => {
+  const app = await source('app.js')
+  const css = await source('styles.css')
+  // announce 重置计时；手动关闭同样清掉，之后的新提示仍有完整的 10 秒。
+  assert.match(app, /clearTimeout\(noticeTimer\)/)
+  assert.match(app, /noticeTimer = setTimeout\(\(\) => \{ \$\('notice'\)\.hidden = true \}, 10_000\)/)
+  assert.match(app, /\$\('close-notice'\)\.addEventListener\('click', \(\) => \{ \$\('notice'\)\.hidden = true; clearTimeout\(noticeTimer\) \}\)/)
+  // .app-main 是 flex:1 占满全高的 grid：默认 align-content:stretch 会把可见横幅行拉到半屏
+  // （2026-12-07 用户截图实测），必须显式 start。
+  assert.match(css, /\.app-main \{[^}]*align-content: start/)
+})

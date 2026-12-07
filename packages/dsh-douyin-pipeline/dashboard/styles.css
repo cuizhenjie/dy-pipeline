@@ -315,7 +315,9 @@ h3 { font-family: var(--font-dm-sans); font-size: var(--text-body); font-weight:
 .header-status { display: flex; align-items: center; gap: var(--spacing-8); margin-left: auto; }
 .header-status .badge { white-space: nowrap; }
 
-.app-main { display: grid; gap: var(--spacing-16); flex: 1; min-width: 0; padding: var(--spacing-32) var(--spacing-32) var(--spacing-80); }
+/* align-content: start 必须显式写：本容器 flex:1 占满全高，grid 默认 stretch 会把多余的
+   整屏高度平分给可见的横幅行，通知/报错条会被拉到半屏（2026-12-07 用户实测）。 */
+.app-main { display: grid; gap: var(--spacing-16); flex: 1; min-width: 0; align-content: start; padding: var(--spacing-32) var(--spacing-32) var(--spacing-80); }
 .page-content { width: 100%; max-width: var(--page-max-width); margin: 0 auto; }
 .view { display: grid; gap: var(--spacing-24); align-content: start; }
 .view > .page-heading { margin-bottom: var(--spacing-8); }
