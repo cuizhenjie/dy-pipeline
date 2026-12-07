@@ -402,9 +402,20 @@
             <div>
               <p class="eyebrow"><span class="zh">创作</span><span class="en">Create</span></p>
               <h1 id="studio-title">AI 选题与拆解克隆工坊</h1>
-              <p class="lead">对标 SkillHub Hook-Lab：生成热点选题雷达、逆向黄金 3 秒钩子、三大医美 IP 合规克隆分镜，并管理无水印素材下载。</p>
+              <p class="lead">对标 SkillHub Hook-Lab：生成热点选题雷达、逆向黄金 3 秒钩子、三大医美 IP 合规克隆分镜，并管理无水印素材下载。机构许可、医师资格和医疗广告审查证明未填写时，只能保存草稿，不能导出可发布文案。</p>
             </div>
           </div>
+          <form id="studio-credentials-form" class="card">
+            <div class="card-heading"><h2>发布前合规清单</h2></div>
+            <p class="helper">三项均由运营人员自行填写并保存在本机。未齐备时可以继续生成并保存草稿，但不能导出可发布文案。这里不对接政府部门核验接口，也不判断证件真伪。</p>
+            <div class="filter-grid">
+              <label>机构许可<input name="institutionLicense" maxlength="200" autocomplete="off" placeholder="医疗机构执业许可登记号或证照编号"></label>
+              <label>医师资格<input name="physicianQualification" maxlength="200" autocomplete="off" placeholder="主讲医师资格证或执业证编号"></label>
+              <label>医疗广告审查证明<input name="adReviewCertificate" maxlength="200" autocomplete="off" placeholder="医疗广告审查证明文号"></label>
+            </div>
+            <div class="card-actions"><button type="submit" class="button">保存证照信息</button></div>
+            <div id="studio-credential-status" class="compliance-box" role="status" aria-live="polite" hidden></div>
+          </form>
           <div class="studio-grid">
             <form id="studio-topic-form" class="card">
               <div class="card-heading"><h2>医美热点选题雷达</h2><span class="step-index">01</span></div>

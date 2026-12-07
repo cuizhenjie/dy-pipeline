@@ -1,3 +1,28 @@
+// 发布门禁只看这三项是否已由运营人员填写。不按编号格式推断真伪，也不访问政府部门接口。
+const CREDENTIAL_FIELDS = [
+  { key: 'institutionLicense', label: '机构许可' },
+  { key: 'physicianQualification', label: '医师资格' },
+  { key: 'adReviewCertificate', label: '医疗广告审查证明' },
+];
+const CREDENTIAL_MAX = 200;
+const PUBLISH_GATE_NOTE = '本记录只作为草稿保存。导出可发布文案前，须由运营人员填写机构许可、医师资格和医疗广告审查证明。系统不对接政府部门核验接口，也不自动判断证件真伪。分镜与选题只提供合规文案及自有素材拍摄说明，不复制对标原片。';
+const OWN_ASSET_POLICY = '导出内容只有分镜文案与拍摄说明。画面须使用本机构自有实拍或已获授权的素材，不得搬运对标原片画面、字幕或患者对比照，也不提供原片文件。';
+
+function normalizeCredential(value, label) {
+  if (typeof value !== 'string') {
+    throw Object.assign(new Error(`${label}需要填写文本`), { status: 400, code: 'invalid_request' });
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > CREDENTIAL_MAX) {
+    throw Object.assign(new Error(`${label}不能超过 ${CREDENTIAL_MAX} 个字符`), { status: 400, code: 'invalid_request' });
+  }
+  return trimmed;
+}
+
+function draftPublishGate() {
+  return { mode: 'draft_until_credentials', note: PUBLISH_GATE_NOTE };
+}
+
 const COMPLIANCE_RULES = [
   {
     category: '绝对化极限词',
@@ -225,6 +250,7 @@ export class MedAiStudio {
       },
       rewriteHooks: hookVariants,
       compliance,
+      publishGate: draftPublishGate(),
     };
 
     return this.db.insertBlueprint({
@@ -287,6 +313,7 @@ export class MedAiStudio {
       referencedHotWorks: hotWorks.length,
       topics,
       compliance,
+      publishGate: draftPublishGate(),
     };
 
     return this.db.insertBlueprint({
@@ -367,6 +394,7 @@ export class MedAiStudio {
           '严禁搬运原片画面、字幕或具体患者对比照',
           `全部替换为本机构/本账号实拍场景与「${projectName}」客观医学机制`,
           '把原片可能存在的绝对化承诺替换为“个体差异说明 + 合规验真提醒”',
+          '交付物限于合规分镜文案和本机构自有素材的拍摄说明，不复制对标原片文件',
         ],
       },
       shots,
@@ -376,7 +404,8 @@ export class MedAiStudio {
         `如何三步看懂正规医美产品防伪溯源码？手把手自查教程`,
       ],
       compliance,
-      agentDeepPrompt: `请结合我选择的「${chosenPersona.label}」人设和医美项目「${projectName}」，对以上 5 镜克隆分镜脚本做更贴近口语习惯的润色，并检查是否完全符合医疗广告合规要求。`,
+      publishGate: draftPublishGate(),
+      agentDeepPrompt: `请结合我选择的「${chosenPersona.label}」人设和医美项目「${projectName}」，对以上 5 镜克隆分镜脚本做更贴近口语习惯的润色，并检查是否完全符合医疗广告合规要求。润色结果仍只是草稿：机构许可、医师资格和医疗广告审查证明未填写齐时，不能当作可发布文案导出。`,
     };
 
     return this.db.insertBlueprint({
@@ -387,5 +416,106 @@ export class MedAiStudio {
       payload,
       compliance_status: compliance.status,
     });
+  }
+
+  credentialGate(profile = this.db.getMedCredentials()) {
+    const fields = CREDENTIAL_FIELDS.map(field => ({
+      key: field.key,
+      label: field.label,
+      filled: Boolean(String(profile?.[field.key] || '').trim()),
+    }));
+    const missing = fields.filter(field => !field.filled).map(field => field.label);
+    const ready = missing.length === 0;
+    return {
+      ready,
+      missing,
+      fields,
+      source: 'operator_attested',
+      message: ready
+        ? '机构许可、医师资格和医疗广告审查证明均已填写，可以导出可发布文案。编号由运营人员自行填报，系统不核验真伪。'
+        : `发布前合规清单未完成：尚未填写${missing.map(label => `「${label}」`).join('、')}。未齐备时只能保存草稿，不能导出或标记为可发布文案。请填写机构许可、医师资格和医疗广告审查证明。系统不对接政府部门核验接口，也不自动判断证件真伪。`,
+    };
+  }
+
+  getCredentialProfile() {
+    const stored = this.db.getMedCredentials();
+    return {
+      institutionLicense: stored.institutionLicense,
+      physicianQualification: stored.physicianQualification,
+      adReviewCertificate: stored.adReviewCertificate,
+      updatedAt: stored.updatedAt,
+      gate: this.credentialGate(stored),
+    };
+  }
+
+  saveCredentialProfile(input = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw Object.assign(new Error('证照信息需要 JSON 对象'), { status: 400, code: 'invalid_request' });
+    }
+    const current = this.db.getMedCredentials();
+    const next = {
+      institutionLicense: current.institutionLicense,
+      physicianQualification: current.physicianQualification,
+      adReviewCertificate: current.adReviewCertificate,
+    };
+    for (const field of CREDENTIAL_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(input, field.key)) {
+        next[field.key] = normalizeCredential(input[field.key], field.label);
+      }
+    }
+    this.db.saveMedCredentials(next);
+    const profile = this.getCredentialProfile();
+    if (!profile.gate.ready) this.db.demotePublishReadyBlueprints();
+    return profile;
+  }
+
+  // 可发布副本只拼出口播、花字和拍摄说明，不带入对标作品链接或证照编号。
+  buildPublishCopy(bp) {
+    const payload = bp.payload || {};
+    const lines = [bp.title, OWN_ASSET_POLICY];
+    if (bp.kind === 'clone_plan') {
+      if (payload.persona?.label) lines.push(`人设：${payload.persona.label}`);
+      for (const shot of payload.shots || []) {
+        lines.push(`${shot.timeRange}｜画面：${shot.visual}`);
+        lines.push(`口播：${shot.voiceover}`);
+        lines.push(`花字：${shot.overlayText}`);
+      }
+      for (const topic of payload.followUpTopics || []) lines.push(`续集选题：${topic}`);
+    } else if (bp.kind === 'hook_lab') {
+      for (const step of payload.scriptStructure || []) lines.push(`${step.phase}｜${step.goal}｜${step.detail}`);
+      for (const hook of payload.rewriteHooks || []) lines.push(`钩子：${hook}`);
+    } else if (bp.kind === 'topic_radar') {
+      for (const topic of payload.topics || []) {
+        lines.push(`${topic.rank}. ${topic.title}`);
+        lines.push(`开头：${topic.hook3s}`);
+        lines.push(`CTA：${topic.ctaDesign}`);
+      }
+    } else {
+      throw Object.assign(new Error('该蓝图类型不能导出可发布文案'), { status: 400, code: 'invalid_request' });
+    }
+    return {
+      blueprintId: bp.blueprint_id,
+      kind: bp.kind,
+      format: 'storyboard_text',
+      publicationStatus: 'publish_ready',
+      text: lines.filter(line => String(line || '').trim()).join('\n'),
+      assetPolicy: OWN_ASSET_POLICY,
+      attestation: '机构许可、医师资格和医疗广告审查证明由运营人员在本地填写。系统未连接政府部门核验接口，不判断证件真伪。',
+    };
+  }
+
+  exportPublishReady(id) {
+    const blueprint = this.db.getBlueprint(id);
+    if (!blueprint) {
+      throw Object.assign(new Error('拆解记录不存在或已删除'), { status: 404, code: 'blueprint_not_found' });
+    }
+    const gate = this.credentialGate();
+    if (!gate.ready) {
+      if (blueprint.publication_status === 'publish_ready') this.db.setBlueprintPublication(blueprint.blueprint_id, 'draft');
+      throw Object.assign(new Error(gate.message), { status: 403, code: 'credentials_incomplete' });
+    }
+    const copy = this.buildPublishCopy(blueprint);
+    const updated = this.db.setBlueprintPublication(blueprint.blueprint_id, 'publish_ready');
+    return { blueprint: updated, copy, credentialGate: gate };
   }
 }

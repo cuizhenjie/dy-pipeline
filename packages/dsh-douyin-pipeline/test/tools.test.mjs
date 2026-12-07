@@ -189,6 +189,31 @@ test('task control propagates global collection pause without a second request',
   assert.match(calls[0].url,/\/jobs\/task-1\/resume$/)
 })
 
+test('med studio publish export is separate from draft generation and surfaces the credential gate', async t => {
+  environment(t, 'PIPELINE_BASE_URL', 'http://127.0.0.1:4770')
+  const calls = await fakeFetch(t, url => {
+    if (String(url).endsWith('/export')) {
+      return new Response(JSON.stringify({ error: 'credentials_incomplete', message: '未齐备时只能保存草稿，不能导出或标记为可发布文案。' }), { status: 403 })
+    }
+    return new Response(JSON.stringify({ gate: { ready: false } }), { status: 200 })
+  })
+  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'export_copy' }), /蓝图 ID/)
+  assert.equal(calls.length, 0)
+  await assert.rejects(
+    () => byName.douyin_med_studio.execute({ action: 'export_copy', id: '11111111-1111-4111-8111-111111111111' }),
+    error => error.status === 403 && /只能保存草稿/.test(error.message),
+  )
+  assert.equal(calls[0].options.method, 'POST')
+  assert.equal(calls[0].url, 'http://127.0.0.1:4770/studio/blueprints/11111111-1111-4111-8111-111111111111/export')
+  await byName.douyin_med_studio.execute({ action: 'credentials_save', institutionLicense: '医许-测试-1001' })
+  assert.equal(calls[1].options.method, 'POST')
+  assert.equal(calls[1].url, 'http://127.0.0.1:4770/studio/credentials')
+  assert.deepEqual(JSON.parse(calls[1].options.body), { institutionLicense: '医许-测试-1001' })
+  await byName.douyin_med_studio.execute({ action: 'credentials_get' })
+  assert.equal(calls[2].options.method, 'GET')
+  assert.equal(calls[2].url, 'http://127.0.0.1:4770/studio/credentials')
+})
+
 test('waited jobs report terminated honestly and paused as incomplete',async t=>{
   environment(t,'PIPELINE_BASE_URL','http://127.0.0.1:4770')
   let status='terminated'

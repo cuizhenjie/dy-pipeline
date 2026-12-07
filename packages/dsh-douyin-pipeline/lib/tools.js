@@ -240,8 +240,8 @@ export const TOOLS = [
       ...(a.channel ? { channel: a.channel } : {}),
     }), null, 2))
   }),
-  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab 黄金3秒拆解、topic_radar 热点选题雷达、clone_plan 三大IP合规克隆脚本、compliance_check 医疗广告违禁词检查，以及 list/get/delete 蓝图历史。', {
-    action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'clone_plan', 'compliance_check', 'list', 'get', 'delete'] }),
+  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿；compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。另有 list/get/delete 蓝图历史。', {
+    action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'clone_plan', 'compliance_check', 'credentials_get', 'credentials_save', 'export_copy', 'list', 'get', 'delete'] }),
     workId: string('对标作品 ID'),
     customCaption: string('自定义作品文案（hook_lab 可选替代）'),
     soyoungSlug: string('关联的新氧医美词条 slug'),
@@ -249,8 +249,11 @@ export const TOOLS = [
     keyword: string('topic_radar 关键词筛选'),
     persona: string('clone_plan 人设', { enum: ['doctor_ip', 'consultant_ip', 'diary_ip'] }),
     text: string('compliance_check 待检测口播/标题文案'),
+    institutionLicense: string('机构许可编号，运营人员自行填写，系统不核验'),
+    physicianQualification: string('医师资格编号，运营人员自行填写，系统不核验'),
+    adReviewCertificate: string('医疗广告审查证明文号，运营人员自行填写，系统不核验'),
     kind: string('list 筛选类型', { enum: ['all', 'hook_lab', 'topic_radar', 'clone_plan'] }),
-    id: string('蓝图 UUID（get / delete 必填）'),
+    id: string('蓝图 UUID（get / delete / export_copy 必填）'),
   }, ['action'], async a => {
     if (a.workId) numericId(a.workId)
     if (a.action === 'list') {
@@ -263,6 +266,20 @@ export const TOOLS = [
     if (a.action === 'compliance_check') {
       if (!a.text) throw new Error('compliance_check 需要提供 text')
       return truncate(JSON.stringify(await api('POST', '/studio/compliance-check', { text: a.text }), null, 2))
+    }
+    if (a.action === 'credentials_get') {
+      return truncate(JSON.stringify(await api('GET', '/studio/credentials'), null, 2))
+    }
+    if (a.action === 'credentials_save') {
+      const body = {}
+      for (const key of ['institutionLicense', 'physicianQualification', 'adReviewCertificate']) {
+        if (a[key] !== undefined) body[key] = a[key]
+      }
+      return truncate(JSON.stringify(await api('POST', '/studio/credentials', body), null, 2))
+    }
+    if (a.action === 'export_copy') {
+      const id = identifier(a.id, '蓝图 ID')
+      return truncate(JSON.stringify(await api('POST', `/studio/blueprints/${id}/export`, {}), null, 2))
     }
     if (a.action === 'hook_lab') {
       return truncate(JSON.stringify(await api('POST', '/studio/hook-lab', {

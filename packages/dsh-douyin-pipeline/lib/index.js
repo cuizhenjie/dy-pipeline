@@ -64,8 +64,10 @@ const routes = [
   [/^\/downloads$/, ['GET', 'POST'], ['workId', 'limit']],
   [/^\/downloads\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
   [/^\/studio\/blueprints$/, ['GET'], ['kind', 'workId', 'limit']],
+  [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}\/export$/, ['POST'], []],
   [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
   [/^\/studio\/(hook-lab|topic-radar|clone-plan|compliance-check)$/, ['POST'], []],
+  [/^\/studio\/credentials$/, ['GET', 'POST'], []],
 ]
 
 function fail(message, status) { return Object.assign(new Error(message), { status }) }

@@ -59,7 +59,15 @@ export function openDb(dataDir) {
       sha256 TEXT, transcript TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ai_blueprints (
       blueprint_id TEXT PRIMARY KEY, kind TEXT NOT NULL, work_id TEXT, soyoung_slug TEXT,
-      title TEXT NOT NULL, payload TEXT NOT NULL, compliance_status TEXT NOT NULL, created_at TEXT NOT NULL);
+      title TEXT NOT NULL, payload TEXT NOT NULL, compliance_status TEXT NOT NULL, created_at TEXT NOT NULL,
+      publication_status TEXT NOT NULL DEFAULT 'draft');
+    -- 医美工坊发布门禁：只存运营人员自行填写的证照编号，不表示已经核验。
+    CREATE TABLE IF NOT EXISTS med_compliance_profile (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      institution_license TEXT NOT NULL DEFAULT '',
+      physician_qualification TEXT NOT NULL DEFAULT '',
+      ad_review_certificate TEXT NOT NULL DEFAULT '',
+      updated_at TEXT);
     CREATE INDEX IF NOT EXISTS idx_works_author ON works(author_sec_uid);
     CREATE INDEX IF NOT EXISTS idx_works_dirty ON works(bitable_dirty);
     CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_id,parent_cid);
@@ -85,6 +93,7 @@ export function openDb(dataDir) {
   column('comments', 'reply_to_comment_id', 'TEXT');
   column('comments', 'root_comment_id', 'TEXT');
   column('keywords', 'archived', 'INTEGER NOT NULL DEFAULT 0');
+  column('ai_blueprints', 'publication_status', "TEXT NOT NULL DEFAULT 'draft'");
   // Only surviving legacy provenance can be migrated; lost keyword history is not invented.
   db.exec(`INSERT OR IGNORE INTO work_sources SELECT aweme_id,source,first_collected_at FROM works WHERE source IN ('internal','external');
     INSERT OR IGNORE INTO work_keywords SELECT aweme_id,keyword,first_collected_at FROM works WHERE keyword IS NOT NULL AND keyword<>'';
@@ -456,8 +465,9 @@ export function openDb(dataDir) {
     insertBlueprint(row) {
       const id = row.blueprint_id || randomUUID();
       const time = now();
-      db.prepare(`INSERT INTO ai_blueprints (blueprint_id,kind,work_id,soyoung_slug,title,payload,compliance_status,created_at)
-        VALUES (?,?,?,?,?,?,?,?)`)
+      // 新蓝图一律以草稿入库。可发布状态只能由证照门禁通过后的导出动作写入。
+      db.prepare(`INSERT INTO ai_blueprints (blueprint_id,kind,work_id,soyoung_slug,title,payload,compliance_status,created_at,publication_status)
+        VALUES (?,?,?,?,?,?,?,?,'draft')`)
         .run(id, String(row.kind), row.work_id ?? null, row.soyoung_slug ?? null, String(row.title),
           typeof row.payload === 'string' ? row.payload : JSON.stringify(row.payload ?? {}),
           String(row.compliance_status || 'clean'), time);
@@ -478,6 +488,35 @@ export function openDb(dataDir) {
     deleteBlueprint(id) {
       const info = db.prepare('DELETE FROM ai_blueprints WHERE blueprint_id=?').run(String(id));
       return { deleted: info.changes > 0, blueprint_id: String(id) };
+    },
+    setBlueprintPublication(id, status) {
+      if (status !== 'draft' && status !== 'publish_ready') throw new Error('invalid_publication_status');
+      const info = db.prepare('UPDATE ai_blueprints SET publication_status=? WHERE blueprint_id=?').run(status, String(id));
+      return info.changes ? api.getBlueprint(id) : null;
+    },
+    demotePublishReadyBlueprints() {
+      return db.prepare("UPDATE ai_blueprints SET publication_status='draft' WHERE publication_status='publish_ready'").run().changes;
+    },
+    getMedCredentials() {
+      const row = db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate, updated_at FROM med_compliance_profile WHERE id=1').get();
+      return {
+        institutionLicense: row?.institution_license ?? '',
+        physicianQualification: row?.physician_qualification ?? '',
+        adReviewCertificate: row?.ad_review_certificate ?? '',
+        updatedAt: row?.updated_at ?? null,
+      };
+    },
+    saveMedCredentials({ institutionLicense, physicianQualification, adReviewCertificate }) {
+      const time = now();
+      db.prepare(`INSERT INTO med_compliance_profile (id, institution_license, physician_qualification, ad_review_certificate, updated_at)
+        VALUES (1,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET
+          institution_license=excluded.institution_license,
+          physician_qualification=excluded.physician_qualification,
+          ad_review_certificate=excluded.ad_review_certificate,
+          updated_at=excluded.updated_at`)
+        .run(institutionLicense, physicianQualification, adReviewCertificate, time);
+      return api.getMedCredentials();
     },
   };
   return api;

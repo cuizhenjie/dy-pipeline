@@ -368,3 +368,13 @@ test('提示条 10 秒自动消失，主容器不再把横幅行拉伸到半屏'
   // （2026-12-07 用户截图实测），必须显式 start。
   assert.match(css, /\.app-main \{[^}]*align-content: start/)
 })
+
+test('med studio checklist keeps publish export behind the three operator-filled credentials', async () => {
+  const [html, medStudio] = await Promise.all([source('index.html'), source('med-studio.js')])
+  assert.match(html, /id="studio-credentials-form"/)
+  for (const label of ['机构许可', '医师资格', '医疗广告审查证明']) assert.ok(html.includes(label), label)
+  assert.match(html, /只能保存草稿，不能导出可发布文案/)
+  assert.match(html, /不对接政府部门核验接口/)
+  assert.match(medStudio, /\/studio\/blueprints\/\$\{encodeURIComponent\(btn\.dataset\.exportBp\)\}\/export/)
+  assert.match(medStudio, /data-credential-gate="\$\{gate\.ready \? 'ready' : 'blocked'\}"/)
+})

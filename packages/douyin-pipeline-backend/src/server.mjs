@@ -414,6 +414,21 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         const body = await readJson(request); keys(body, ['text']);
         return send(200, studio.checkCompliance(string(body.text, 'text', 20_000)));
       }
+      // 证照清单是运营人员本地填报，不是政府部门核验结果。未齐时生成接口仍可保存草稿。
+      if (pathname === '/studio/credentials') {
+        if (method === 'GET') return send(200, studio.getCredentialProfile());
+        if (method === 'POST') {
+          const body = await readJson(request);
+          keys(body, ['institutionLicense', 'physicianQualification', 'adReviewCertificate']);
+          return send(200, studio.saveCredentialProfile(body));
+        }
+      }
+      const blueprintExport = pathname.match(/^\/studio\/blueprints\/([0-9a-f-]{36})\/export$/);
+      if (method === 'POST' && blueprintExport) {
+        const body = await readJson(request);
+        keys(body, []);
+        return send(200, studio.exportPublishReady(blueprintExport[1]));
+      }
       return send(404, { error: 'not_found', message: '管道服务未提供该接口。若管道进程早于当前代码启动，请重启管道服务后重试。' });
     } catch (error) {
       const unique = String(error.message).includes('UNIQUE constraint');

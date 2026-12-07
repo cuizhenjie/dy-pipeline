@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -265,4 +266,143 @@ test('MedAiStudio hook-lab, topic-radar, clone-plan and medical ad compliance ch
   assert.ok(comp.hits.length >= 4);
   assert.ok(!comp.rewrittenText.includes('粉毒'));
   assert.ok(!comp.rewrittenText.includes('加我微信'));
+});
+
+test('older blueprint rows gain draft publication status without being rewritten', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'med-credential-migration-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const raw = new DatabaseSync(path.join(dir, 'pipeline.db'));
+  raw.exec(`CREATE TABLE ai_blueprints (
+    blueprint_id TEXT PRIMARY KEY, kind TEXT NOT NULL, work_id TEXT, soyoung_slug TEXT,
+    title TEXT NOT NULL, payload TEXT NOT NULL, compliance_status TEXT NOT NULL, created_at TEXT NOT NULL);
+    INSERT INTO ai_blueprints VALUES ('11111111-1111-4111-8111-111111111111','clone_plan',NULL,NULL,'旧草稿','{}','clean','2026-01-01T00:00:00.000Z');`);
+  raw.close();
+  const db = openDb(dir);
+  t.after(() => db.close());
+  const row = db.getBlueprint('11111111-1111-4111-8111-111111111111');
+  assert.equal(row.title, '旧草稿');
+  assert.equal(row.publication_status, 'draft');
+  assert.deepEqual(db.getMedCredentials(), {
+    institutionLicense: '',
+    physicianQualification: '',
+    adReviewCertificate: '',
+    updatedAt: null,
+  });
+});
+
+test('missing institution, physician or ad-review credentials block publish export but still save drafts', async t => {
+  const env = await setupEnv(t);
+  const post = (pathname, body) => fetch(`${env.baseUrl}${pathname}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const empty = await (await fetch(`${env.baseUrl}/studio/credentials`)).json();
+  assert.equal(empty.gate.ready, false);
+  assert.equal(empty.gate.source, 'operator_attested');
+  assert.deepEqual(empty.gate.missing, ['机构许可', '医师资格', '医疗广告审查证明']);
+  assert.match(empty.gate.message, /只能保存草稿/);
+  assert.match(empty.gate.message, /不对接政府部门核验接口/);
+
+  env.db.upsertWork({
+    videoId: '7400000000000000088',
+    title: '热玛吉面诊前先核对资质，别只看价格',
+    publishedAt: '2026-12-01T10:00:00.000Z',
+    authorProfile: { id: 'doc-2', handle: 'dr_li', name: '李医生' },
+    stats: { diggCount: 80, commentCount: 4, collectCount: 10, shareCount: 2 },
+  }, { source: 'external', keyword: '热玛吉' });
+
+  const cloneRes = await post('/studio/clone-plan', { workId: '7400000000000000088', persona: 'doctor_ip' });
+  assert.equal(cloneRes.status, 201);
+  const cloneBp = (await cloneRes.json()).blueprint;
+  assert.equal(cloneBp.publication_status, 'draft');
+  assert.equal(cloneBp.payload.publishGate.mode, 'draft_until_credentials');
+  assert.ok(cloneBp.payload.worthBenchmarking.replaceContent.some(line => line.includes('不复制对标原片文件')));
+  const workUrl = cloneBp.payload.benchmarkWork.url;
+  assert.match(workUrl, /^https:\/\/www\.douyin\.com\/video\/7400000000000000088$/);
+
+  const blocked = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
+  assert.equal(blocked.status, 403);
+  const blockedBody = await blocked.json();
+  assert.equal(blockedBody.error, 'credentials_incomplete');
+  assert.equal(blockedBody.copy, undefined);
+  for (const label of ['机构许可', '医师资格', '医疗广告审查证明']) assert.match(blockedBody.message, new RegExp(label));
+  assert.match(blockedBody.message, /只能保存草稿/);
+  assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${cloneBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
+
+  const partial = await post('/studio/credentials', { institutionLicense: '  医许-测试-1001  ', physicianQualification: '医师资格-测试-2002' });
+  assert.equal(partial.status, 200);
+  const partialBody = await partial.json();
+  assert.equal(partialBody.institutionLicense, '医许-测试-1001');
+  assert.equal(partialBody.gate.ready, false);
+  assert.deepEqual(partialBody.gate.missing, ['医疗广告审查证明']);
+  assert.equal((await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {})).status, 403);
+
+  assert.equal((await post('/studio/credentials', { extra: 'nope' })).status, 400);
+  assert.equal((await post('/studio/credentials', { adReviewCertificate: '医'.repeat(201) })).status, 400);
+  assert.equal((await post('/studio/credentials', { adReviewCertificate: 3003 })).status, 400);
+
+  const saved = await post('/studio/credentials', {
+    institutionLicense: '医许-测试-1001',
+    physicianQualification: '医师资格-测试-2002',
+    adReviewCertificate: '医广审-测试-3003',
+  });
+  assert.equal(saved.status, 200);
+  const profile = await saved.json();
+  assert.equal(profile.gate.ready, true);
+  assert.match(profile.gate.message, /不核验真伪/);
+  assert.deepEqual(env.db.getMedCredentials(), {
+    institutionLicense: '医许-测试-1001',
+    physicianQualification: '医师资格-测试-2002',
+    adReviewCertificate: '医广审-测试-3003',
+    updatedAt: profile.updatedAt,
+  });
+
+  const stillDraft = await post('/studio/topic-radar', { category: '光电抗衰', limit: 3 });
+  assert.equal(stillDraft.status, 201);
+  const radarBp = (await stillDraft.json()).blueprint;
+  assert.equal(radarBp.publication_status, 'draft');
+
+  const exported = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
+  assert.equal(exported.status, 200);
+  const exportedBody = await exported.json();
+  assert.equal(exportedBody.blueprint.publication_status, 'publish_ready');
+  assert.equal(exportedBody.copy.format, 'storyboard_text');
+  assert.match(exportedBody.copy.text, /口播：/);
+  assert.match(exportedBody.copy.assetPolicy, /自有/);
+  assert.doesNotMatch(exportedBody.copy.text, /https?:\/\//);
+  const copyJson = JSON.stringify(exportedBody.copy);
+  assert.equal(copyJson.includes(workUrl), false);
+  assert.equal(copyJson.includes('医许-测试-1001'), false);
+  assert.equal(copyJson.includes('医师资格-测试-2002'), false);
+  assert.equal(copyJson.includes('医广审-测试-3003'), false);
+
+  const radarExport = await post(`/studio/blueprints/${radarBp.blueprint_id}/export`, {});
+  assert.equal(radarExport.status, 200);
+  const radarCopy = (await radarExport.json()).copy;
+  assert.equal(radarCopy.kind, 'topic_radar');
+  assert.match(radarCopy.text, /开头：/);
+  assert.doesNotMatch(radarCopy.text, /https?:\/\//);
+
+  const hookRes = await post('/studio/hook-lab', { workId: '7400000000000000088' });
+  assert.equal(hookRes.status, 201);
+  const hookBp = (await hookRes.json()).blueprint;
+  assert.equal(hookBp.publication_status, 'draft');
+  const hookExport = await post(`/studio/blueprints/${hookBp.blueprint_id}/export`, {});
+  assert.equal(hookExport.status, 200);
+  const hookCopy = (await hookExport.json()).copy;
+  assert.equal(hookCopy.kind, 'hook_lab');
+  assert.match(hookCopy.text, /钩子：/);
+  assert.equal(JSON.stringify(hookCopy).includes(workUrl), false);
+
+  const cleared = await post('/studio/credentials', { physicianQualification: '   ' });
+  assert.equal(cleared.status, 200);
+  const clearedBody = await cleared.json();
+  assert.equal(clearedBody.physicianQualification, '');
+  assert.deepEqual(clearedBody.gate.missing, ['医师资格']);
+  assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${cloneBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
+  assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${radarBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
+  assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${hookBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
+  const blockedAgain = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
+  assert.equal(blockedAgain.status, 403);
+  assert.match((await blockedAgain.json()).message, /尚未填写「医师资格」/);
+  assert.equal((await post('/studio/blueprints/11111111-1111-4111-8111-111111111111/export', {})).status, 404);
 });
