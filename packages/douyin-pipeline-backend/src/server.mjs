@@ -11,6 +11,7 @@ import { SoyoungService } from './soyoungService.mjs';
 import { RedfoxClient } from './redfoxClient.mjs';
 import { DownloadService } from './downloadService.mjs';
 import { MedAiStudio } from './medAiStudio.mjs';
+import { AssetLibrary } from './assetLibrary.mjs';
 
 // 版本号取自项目 package.json，避免硬编码后忘改；读取失败按未知处理。
 const pipelineVersion = (() => {
@@ -120,6 +121,7 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
   const redfox=redfoxClient??new RedfoxClient({config,db});
   const downloads=downloadService??new DownloadService({db,config,collector:runner?.collector,redfox});
   const studio=medAiStudio??new MedAiStudio({db,soyoungService:soyoung});
+  const library=new AssetLibrary({db});
   // supervisor 在 main.mjs 里晚于 server 创建，用 late-bound getter 取当前状态。
   const supervisorStatus = () => {
     const supervisor = getSupervisor?.();
@@ -407,8 +409,39 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         return send(201, { blueprint: studio.createTopicRadar(body) });
       }
       if (method === 'POST' && pathname === '/studio/clone-plan') {
-        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona']);
+        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona', 'assetIds']);
         return send(201, { blueprint: studio.createClonePlan(body) });
+      }
+      if (method === 'GET' && pathname === '/assets') {
+        const limit = integer(params.limit, 50, 1, 200);
+        const source = params.source || null;
+        const authorizationStatus = params.authorizationStatus || null;
+        if (source && !['own_finished', 'authorized_grant'].includes(source)) throw fail('source 仅支持 own_finished / authorized_grant');
+        if (authorizationStatus && !['pending', 'authorized', 'revoked'].includes(authorizationStatus)) throw fail('authorizationStatus 无效');
+        const soyoungSlug = params.soyoungSlug ? string(params.soyoungSlug, 'soyoungSlug', 80) : null;
+        return send(200, { assets: library.list({ source, authorizationStatus, soyoungSlug, limit }) });
+      }
+      if (method === 'POST' && pathname === '/assets') {
+        const body = await readJson(request);
+        keys(body, ['title', 'source', 'authorizationStatus', 'soyoungSlug', 'filePath', 'fileName', 'notes', 'tags']);
+        return send(201, { asset: library.create(body) });
+      }
+      const assetSingle = pathname.match(/^\/assets\/([0-9a-f-]{36})$/);
+      if (assetSingle) {
+        if (method === 'GET') {
+          const asset = library.get(assetSingle[1]);
+          return asset ? send(200, { asset }) : send(404, { error: 'asset_not_found', message: '素材不存在' });
+        }
+        if (method === 'PATCH') {
+          const body = await readJson(request);
+          keys(body, ['title', 'source', 'authorizationStatus', 'soyoungSlug', 'filePath', 'fileName', 'notes', 'tags']);
+          const asset = library.update(assetSingle[1], body);
+          return asset ? send(200, { asset }) : send(404, { error: 'asset_not_found', message: '素材不存在' });
+        }
+        if (method === 'DELETE') {
+          const del = library.remove(assetSingle[1]);
+          return del.deleted ? send(200, { ok: true, ...del }) : send(404, { error: 'asset_not_found', message: '素材不存在' });
+        }
       }
       if (method === 'POST' && pathname === '/studio/compliance-check') {
         const body = await readJson(request); keys(body, ['text']);

@@ -12,6 +12,17 @@ const BLUEPRINT_KIND_LABEL = {
   clone_plan: '合规克隆分镜',
 }
 
+const ASSET_SOURCE_LABEL = {
+  own_finished: '本账号成片',
+  authorized_grant: '已获授权素材',
+}
+
+const ASSET_AUTH_BADGE = {
+  pending: ['待确认授权', 'neutral'],
+  authorized: ['已授权可复用', 'ok'],
+  revoked: ['已撤回', 'bad'],
+}
+
 // 与 components.js 的徽标语义一致：info = 进行中，ok = 正常完成，bad = 失败。
 const DOWNLOAD_STATUS_BADGE = {
   queued: ['排队中', 'neutral'],
@@ -52,7 +63,8 @@ function renderBlueprintDetail(bp) {
   }
 
   const wb = p.worthBenchmarking || {}
-  const shots = (p.shots || []).map(s => `<tr><td><strong>${esc(s.timeRange)}</strong></td><td>${esc(s.visual)}</td><td>${esc(s.voiceover)}</td><td><span class="tag">${esc(s.overlayText)}</span></td></tr>`).join('')
+  const shots = (p.shots || []).map(s => `<tr><td><strong>镜${esc(s.shotNo || '')}</strong><small>${esc(s.timeRange)}</small></td><td>${esc(s.visual)}</td><td>${esc(s.voiceover)}</td><td><span class="tag">${esc(s.overlayText)}</span></td><td>${s.assetId ? `<span class="mono">${esc(s.assetId)}</span>` : '未挂本账号素材'}</td></tr>`).join('')
+  const refs = (p.referencedAssets || []).map(asset => `<li>${esc(asset.title)} · ${esc(ASSET_SOURCE_LABEL[asset.source] || asset.source)} · ${esc(asset.authorization_status)}${asset.soyoung_slug ? ` · ${esc(asset.soyoung_slug)}` : ''}${asset.file_name ? ` · ${esc(asset.file_name)}` : ''}</li>`).join('')
   const follow = (p.followUpTopics || []).map(f => `<li>${esc(f)}</li>`).join('')
   return `<div class="card-heading"><div><h2>${esc(bp.title)}</h2><small class="mono">${esc(bp.blueprint_id)}</small></div></div>
     <p>人设：<strong>${esc(p.persona?.label || '')}</strong> · ${esc(p.persona?.tone || '')}</p>
@@ -61,7 +73,9 @@ function renderBlueprintDetail(bp) {
       <div class="scope-note"><strong>借用结构（可复用）</strong><ul>${(wb.borrowStructure || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
       <div class="scope-note"><strong>替换内容（严禁搬运）</strong><ul>${(wb.replaceContent || []).map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
     </div>
-    <h3>5 镜逐秒合规克隆分镜表</h3><div class="table-wrap"><table><thead><tr><th>时间轴</th><th>镜头画面</th><th>合规口播台词</th><th>屏幕花字</th></tr></thead><tbody>${shots}</tbody></table></div>
+    ${p.assetPolicy ? `<p class="helper">${esc(p.assetPolicy)}</p>` : ''}
+    ${refs ? `<h3>本镜引用的已授权素材</h3><ul>${refs}</ul>` : ''}
+    <h3>5 镜逐秒合规克隆分镜表</h3><div class="table-wrap"><table><thead><tr><th>镜号</th><th>镜头画面</th><th>合规口播台词</th><th>屏幕花字</th><th>素材</th></tr></thead><tbody>${shots}</tbody></table></div>
     <h3>系列化续集选题</h3><ol>${follow}</ol>
     <div class="scope-note"><strong>DSH 对话助手精修提示词（可复制发给左侧 AI 对话框）</strong><p>${esc(p.agentDeepPrompt || '')}</p></div>`
 }
@@ -71,7 +85,18 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
   let downloadsCache = []
   let blueprintsCache = []
   let credentialGate = null
+  let assetsCache = []
+  let projectItems = []
   const selectedSlugs = new Set()
+  const selectedAssetIds = new Set()
+
+  function fillProjectSelect(select, blankLabel) {
+    if (!select) return
+    const current = select.value
+    const options = [`<option value="">${esc(blankLabel)}</option>`, ...projectItems.map(item => `<option value="${esc(item.slug)}">${esc(item.name)}</option>`)].join('')
+    select.innerHTML = options
+    if ([...select.options].some(option => option.value === current)) select.value = current
+  }
 
   function renderCredentialGate(gate) {
     if (!gate) return ''
@@ -152,8 +177,37 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
     </tr>`).join('') : EmptyState('暂无下载任务。可在作品列表点击“下载素材”或上方粘贴链接。', { columns: 3 }))
   }
 
+  async function loadAssets() {
+    const [res, catalog] = await Promise.all([
+      request('/assets?limit=50'),
+      request('/soyoung/items?kind=project&limit=100').catch(() => ({ items: [] })),
+    ])
+    projectItems = (catalog.items || []).filter(item => item.kind === 'project')
+    fillProjectSelect($('asset-project'), '暂不关联')
+    fillProjectSelect($('studio-project'), '不指定')
+    assetsCache = res.assets || []
+    for (const id of [...selectedAssetIds]) {
+      const asset = assetsCache.find(item => item.asset_id === id)
+      if (!asset || asset.authorization_status !== 'authorized') selectedAssetIds.delete(id)
+    }
+    const projectOptions = (asset, selected) => ['<option value="">暂不关联</option>', ...projectItems.map(item => `<option value="${esc(item.slug)}"${item.slug === selected ? ' selected' : ''}>${esc(item.name)}</option>`)].join('')
+    Table($('asset-rows'), assetsCache.length ? assetsCache.map(asset => {
+      const usable = asset.authorization_status === 'authorized'
+      const [authLabel, authTone] = ASSET_AUTH_BADGE[asset.authorization_status] || [asset.authorization_status, 'neutral']
+      const checked = usable && selectedAssetIds.has(asset.asset_id) ? 'checked' : ''
+      const tags = (asset.tags || []).map(tag => `<span class="tag">${esc(tag)}</span>`).join('')
+      return `<tr>
+        <td><label class="check-hit"><input type="checkbox" data-asset-use="${esc(asset.asset_id)}" aria-label="把 ${esc(asset.title)} 挂到分镜" ${checked} ${usable ? '' : 'disabled'}></label></td>
+        <td><strong>${esc(asset.title)}</strong><small>${esc(ASSET_SOURCE_LABEL[asset.source] || asset.source)}</small>${tags ? `<div class="tags">${tags}</div>` : ''}</td>
+        <td><span class="badge ${authTone}">${esc(authLabel)}</span><select data-asset-project="${esc(asset.asset_id)}" aria-label="关联 ${esc(asset.title)} 的医美项目">${projectOptions(asset, asset.soyoung_slug || '')}</select></td>
+        <td><small class="mono">${esc(asset.file_name || asset.file_path || '未填写路径')}</small></td>
+        <td><div class="cell-actions">${asset.authorization_status === 'authorized' ? `<button type="button" data-asset-auth="revoked" data-asset-id="${esc(asset.asset_id)}">撤回授权</button>` : `<button type="button" data-asset-auth="authorized" data-asset-id="${esc(asset.asset_id)}">标记已授权</button>`}<button type="button" class="danger" data-del-asset="${esc(asset.asset_id)}">删除</button></div></td>
+      </tr>`
+    }).join('') : EmptyState('还没有本账号素材。请登记自己的成片或已获授权文件；不要把下载中心的他人作品收进来。', { columns: 5 }))
+  }
+
   async function loadStudio() {
-    await Promise.all([loadBlueprints(), loadDownloads(), loadCredentials()])
+    await Promise.all([loadBlueprints(), loadDownloads(), loadCredentials(), loadAssets()])
   }
 
   function showBlueprint(bp) {
@@ -303,13 +357,20 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
     withBusy(event.currentTarget, async () => {
       const workId = form.elements.workId.value.trim()
       const persona = form.elements.persona.value
+      const soyoungSlug = form.elements.soyoungSlug.value.trim()
+      const assetIds = [...selectedAssetIds]
       const res = await request('/studio/clone-plan', {
         method: 'POST',
-        body: { ...(workId ? { workId } : {}), persona },
+        body: {
+          ...(workId ? { workId } : {}),
+          persona,
+          ...(soyoungSlug ? { soyoungSlug } : {}),
+          ...(assetIds.length ? { assetIds } : {}),
+        },
       })
       showBlueprint(res.blueprint)
       await loadBlueprints()
-      announce('已生成合规克隆分镜方案。')
+      announce(assetIds.length ? `已生成合规克隆分镜，并挂上 ${assetIds.length} 条已授权素材。` : '已生成合规克隆分镜方案。')
     })
   })
 
@@ -340,20 +401,69 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
     })
   })
 
+  $('asset-form')?.addEventListener('submit', event => {
+    event.preventDefault()
+    const form = event.currentTarget
+    withBusy(event.submitter, async () => {
+      const title = form.elements.title.value.trim()
+      const source = form.elements.source.value
+      const authorizationStatus = form.elements.authorizationStatus.value
+      const soyoungSlug = form.elements.soyoungSlug.value.trim()
+      const filePath = form.elements.filePath.value.trim()
+      const tags = form.elements.tags.value.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean)
+      await request('/assets', {
+        method: 'POST',
+        body: {
+          title,
+          source,
+          authorizationStatus,
+          ...(soyoungSlug ? { soyoungSlug } : {}),
+          ...(filePath ? { filePath } : {}),
+          ...(tags.length ? { tags } : {}),
+        },
+      })
+      form.reset()
+      announce('已收入本账号素材库。下载中心的他人作品不会从这里进入克隆分镜。')
+      await loadAssets()
+    })
+  })
+
   $('reload-blueprints')?.addEventListener('click', event => withBusy(event.currentTarget, loadBlueprints))
   $('reload-downloads')?.addEventListener('click', event => withBusy(event.currentTarget, loadDownloads))
+  $('reload-assets')?.addEventListener('click', event => withBusy(event.currentTarget, loadAssets))
 
   document.addEventListener('change', event => {
     const check = event.target.closest('input[data-soyoung-check]')
-    if (!check) return
-    const slug = check.dataset.soyoungCheck
-    if (check.checked) selectedSlugs.add(slug)
-    else selectedSlugs.delete(slug)
-    $('soyoung-summary').textContent = `共匹配 ${soyoungItems.length} 个医美项目/产品词条（已勾选 ${selectedSlugs.size} 个）`
+    if (check) {
+      const slug = check.dataset.soyoungCheck
+      if (check.checked) selectedSlugs.add(slug)
+      else selectedSlugs.delete(slug)
+      $('soyoung-summary').textContent = `共匹配 ${soyoungItems.length} 个医美项目/产品词条（已勾选 ${selectedSlugs.size} 个）`
+      return
+    }
+    const use = event.target.closest('input[data-asset-use]')
+    if (use) {
+      if (use.checked) selectedAssetIds.add(use.dataset.assetUse)
+      else selectedAssetIds.delete(use.dataset.assetUse)
+      return
+    }
+    const project = event.target.closest('select[data-asset-project]')
+    if (!project) return
+    withBusy(project, async () => {
+      try {
+        await request(`/assets/${encodeURIComponent(project.dataset.assetProject)}`, {
+          method: 'PATCH',
+          body: { soyoungSlug: project.value || null },
+        })
+        announce('已更新素材关联的医美项目。')
+      } finally {
+        await loadAssets()
+      }
+    })
   })
 
   document.addEventListener('click', event => {
-    const btn = event.target.closest('button[data-soyoung-seed-one],button[data-soyoung-search-one],button[data-open-bp],button[data-del-bp],button[data-del-dl],button[data-export-bp]')
+    const btn = event.target.closest('button[data-soyoung-seed-one],button[data-soyoung-search-one],button[data-open-bp],button[data-del-bp],button[data-del-dl],button[data-export-bp],button[data-asset-auth],button[data-del-asset]')
     if (!btn) return
     if (btn.dataset.soyoungSeedOne) {
       return withBusy(btn, async () => {
@@ -407,6 +517,24 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
         await request(`/downloads/${encodeURIComponent(btn.dataset.delDl)}`, { method: 'DELETE' })
         announce('已删除该条下载记录及本地文件。')
         await loadDownloads()
+      })
+    }
+    if (btn.dataset.assetAuth) {
+      return withBusy(btn, async () => {
+        await request(`/assets/${encodeURIComponent(btn.dataset.assetId)}`, {
+          method: 'PATCH',
+          body: { authorizationStatus: btn.dataset.assetAuth },
+        })
+        announce(btn.dataset.assetAuth === 'authorized' ? '已标记为可在分镜中复用。' : '已撤回授权，分镜不能再引用它。')
+        await loadAssets()
+      })
+    }
+    if (btn.dataset.delAsset) {
+      selectedAssetIds.delete(btn.dataset.delAsset)
+      return withBusy(btn, async () => {
+        await request(`/assets/${encodeURIComponent(btn.dataset.delAsset)}`, { method: 'DELETE' })
+        announce('已从本账号素材库删除。')
+        await loadAssets()
       })
     }
   })

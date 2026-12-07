@@ -402,7 +402,7 @@
             <div>
               <p class="eyebrow"><span class="zh">创作</span><span class="en">Create</span></p>
               <h1 id="studio-title">AI 选题与拆解克隆工坊</h1>
-              <p class="lead">对标 SkillHub Hook-Lab：生成热点选题雷达、逆向黄金 3 秒钩子、三大医美 IP 合规克隆分镜，并管理无水印素材下载。机构许可、医师资格和医疗广告审查证明未填写时，只能保存草稿，不能导出可发布文案。</p>
+              <p class="lead">对标 SkillHub Hook-Lab：生成热点选题雷达、逆向黄金 3 秒钩子、三大医美 IP 合规克隆分镜，并管理无水印素材下载。机构许可、医师资格和医疗广告审查证明未填写时，只能保存草稿，不能导出可发布文案。克隆分镜只引用「本账号素材库」里已授权的自有成片。</p>
             </div>
           </div>
           <form id="studio-credentials-form" class="card">
@@ -428,6 +428,7 @@
               <label>对标作品 ID（可从作品库一键带入）<input name="workId" placeholder="数字作品 ID，如 7400000000000000001"></label>
               <label>或直接输入文案/口播稿（无 ID 时适用）<textarea name="customCaption" rows="3" placeholder="粘贴抖音爆款口播或文案，进行黄金 3 秒钩子拆解"></textarea></label>
               <label>克隆人设<select name="persona"><option value="doctor_ip">执业医生专业科普 IP</option><option value="consultant_ip">医美美学顾问避坑 IP</option><option value="diary_ip">求美真实体验与科普日志 IP</option></select></label>
+              <label>关联医美项目（可选）<select name="soyoungSlug" id="studio-project"><option value="">不指定</option></select></label>
               <div class="card-actions"><button type="submit" class="button" data-studio-action="hook">Hook-Lab 拆解</button><button type="button" id="studio-clone-btn" class="button">生成合规克隆分镜</button></div>
             </form>
             <form id="studio-compliance-form" class="card">
@@ -438,6 +439,20 @@
             </form>
           </div>
           <article id="studio-output" class="card" hidden></article>
+          <article class="card table-card">
+            <div class="table-toolbar"><h2>本账号素材库</h2><button id="reload-assets" class="button" type="button">刷新</button></div>
+            <p class="helper">只收录本账号成片，或你已获得授权、可在克隆分镜里复用的素材。下载中心里的他人作品不会进入这里，也不能挂到镜号上。</p>
+            <form id="asset-form" class="filter-grid">
+              <label>标题<input name="title" required maxlength="120" placeholder="例如：本院热玛吉面诊成片"></label>
+              <label>来源<select name="source"><option value="own_finished">本账号成片</option><option value="authorized_grant">已获授权素材</option></select></label>
+              <label>授权<select name="authorizationStatus"><option value="pending">待确认</option><option value="authorized">已授权可复用</option></select></label>
+              <label>关联医美项目<select name="soyoungSlug" id="asset-project"><option value="">暂不关联</option></select></label>
+              <label class="grow">本机文件路径<input name="filePath" maxlength="1024" placeholder="本账号导出的成片路径"></label>
+              <label>标签<input name="tags" placeholder="口播,面诊"></label>
+              <button type="submit" class="button">收入素材库</button>
+            </form>
+            <div class="table-wrap"><table><thead><tr><th>用于分镜</th><th>标题 / 来源</th><th>授权 / 项目</th><th>文件</th><th>操作</th></tr></thead><tbody id="asset-rows"></tbody></table></div>
+          </article>
           <div class="matrix-columns">
             <article class="card table-card">
               <div class="table-toolbar"><h2>AI 拆解与选题蓝图历史</h2><button id="reload-blueprints" class="button" type="button">刷新</button></div>
@@ -445,6 +460,7 @@
             </article>
             <article class="card table-card">
               <div class="table-toolbar"><h2>无水印素材采集下载中心</h2><button id="reload-downloads" class="button" type="button">刷新</button></div>
+              <p class="helper">这里是对标作品的下载队列，只用于拆解存档。这些文件不能当作克隆可复用素材。</p>
               <form id="download-url-form" class="filter-row">
                 <label class="grow">作品链接或 ID<input name="target" required placeholder="输入抖音作品链接或数字 ID"></label>
                 <button type="submit" class="button">下载素材</button>

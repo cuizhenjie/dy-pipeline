@@ -340,6 +340,23 @@ test('individual task control routes remain exact and distinct from global resum
   assert.equal(f.calls.length,4)
 })
 
+test('asset library routes forward owned-asset writes and reject download import queries', async t => {
+  const f = await fixture(t)
+  const created = await fetch(f.url + '/api/assets', { method: 'POST', headers: f.write, body: JSON.stringify({ title: '本院成片', source: 'own_finished' }) })
+  assert.equal(created.status, 200)
+  assert.deepEqual(f.calls[0].slice(0, 3), ['POST', '/assets', { title: '本院成片', source: 'own_finished' }])
+  const patched = await fetch(f.url + '/api/assets/11111111-1111-1111-1111-111111111111', { method: 'PATCH', headers: f.write, body: JSON.stringify({ authorizationStatus: 'authorized', tags: ['成片'] }) })
+  assert.equal(patched.status, 200)
+  assert.deepEqual(f.calls[1].slice(0, 3), ['PATCH', '/assets/11111111-1111-1111-1111-111111111111', { authorizationStatus: 'authorized', tags: ['成片'] }])
+  const listed = await fetch(f.url + '/api/assets?authorizationStatus=authorized&source=own_finished&soyoungSlug=thermage-flx')
+  assert.equal(listed.status, 200)
+  assert.equal(f.calls[2][0], 'GET')
+  assert.match(f.calls[2][1], /^\/assets\?/)
+  const blocked = await fetch(f.url + '/api/assets?downloadId=other')
+  assert.equal(blocked.status, 400)
+  assert.equal(f.calls.length, 3)
+})
+
 test('med studio routes, binary download stream and med-studio.js asset work safely', async t => {
   const sampleBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
   const f = await fixture(t, undefined, async () => ({

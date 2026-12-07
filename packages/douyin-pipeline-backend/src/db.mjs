@@ -76,6 +76,14 @@ export function openDb(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_soyoung_cat ON soyoung_items(category,kind);
     CREATE INDEX IF NOT EXISTS idx_downloads_work ON media_downloads(work_id,created_at);
     CREATE INDEX IF NOT EXISTS idx_blueprints_kind ON ai_blueprints(kind,created_at);
+    CREATE TABLE IF NOT EXISTS media_assets (
+      asset_id TEXT PRIMARY KEY, title TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('own_finished','authorized_grant')),
+      authorization_status TEXT NOT NULL CHECK(authorization_status IN ('pending','authorized','revoked')),
+      soyoung_slug TEXT, file_path TEXT, file_name TEXT, notes TEXT,
+      tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_assets_project ON media_assets(soyoung_slug, created_at);
+    CREATE INDEX IF NOT EXISTS idx_assets_auth ON media_assets(authorization_status, created_at);
   `);
   function column(table, name, definition) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === name)) {
@@ -117,6 +125,10 @@ export function openDb(dataDir) {
       throw error;
     } finally { depth--; }
   };
+  function decorateAsset(row) {
+    if (!row) return null;
+    return { ...row, tags: parse(row.tags, []) };
+  }
   function decorate(row) {
     if (!row) return null;
     return { ...row,
@@ -517,6 +529,57 @@ export function openDb(dataDir) {
           updated_at=excluded.updated_at`)
         .run(institutionLicense, physicianQualification, adReviewCertificate, time);
       return api.getMedCredentials();
+    },
+    findDownloadByFilePath(filePath) {
+      if (!filePath) return null;
+      return db.prepare('SELECT download_id, file_path, work_id FROM media_downloads WHERE file_path=? LIMIT 1').get(String(filePath)) ?? null;
+    },
+    insertAsset(row) {
+      const id = row.asset_id || randomUUID();
+      const time = now();
+      db.prepare(`INSERT INTO media_assets (asset_id,title,source,authorization_status,soyoung_slug,file_path,file_name,notes,tags,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, String(row.title), String(row.source), String(row.authorization_status), row.soyoung_slug ?? null,
+          row.file_path ?? null, row.file_name ?? null, row.notes ?? null,
+          JSON.stringify(Array.isArray(row.tags) ? row.tags : []), time, time);
+      return api.getAsset(id);
+    },
+    updateAsset(id, patch) {
+      const existing = api.getAsset(id);
+      if (!existing) return null;
+      const merged = {
+        title: patch.title ?? existing.title,
+        source: patch.source ?? existing.source,
+        authorization_status: patch.authorization_status ?? existing.authorization_status,
+        soyoung_slug: Object.hasOwn(patch, 'soyoung_slug') ? patch.soyoung_slug : existing.soyoung_slug,
+        file_path: Object.hasOwn(patch, 'file_path') ? patch.file_path : existing.file_path,
+        file_name: Object.hasOwn(patch, 'file_name') ? patch.file_name : existing.file_name,
+        notes: Object.hasOwn(patch, 'notes') ? patch.notes : existing.notes,
+        tags: Object.hasOwn(patch, 'tags') ? patch.tags : existing.tags,
+      };
+      db.prepare(`UPDATE media_assets SET title=?,source=?,authorization_status=?,soyoung_slug=?,file_path=?,file_name=?,notes=?,tags=?,updated_at=? WHERE asset_id=?`)
+        .run(merged.title, merged.source, merged.authorization_status, merged.soyoung_slug ?? null,
+          merged.file_path ?? null, merged.file_name ?? null, merged.notes ?? null,
+          JSON.stringify(Array.isArray(merged.tags) ? merged.tags : []), now(), String(id));
+      return api.getAsset(id);
+    },
+    getAsset(id) {
+      return decorateAsset(db.prepare('SELECT * FROM media_assets WHERE asset_id=?').get(String(id)));
+    },
+    listAssets({ soyoungSlug, authorizationStatus, source, limit = 50 } = {}) {
+      const sql = [], values = [];
+      if (soyoungSlug) { sql.push('soyoung_slug=?'); values.push(String(soyoungSlug)); }
+      if (authorizationStatus) { sql.push('authorization_status=?'); values.push(String(authorizationStatus)); }
+      if (source) { sql.push('source=?'); values.push(String(source)); }
+      const clause = sql.length ? `WHERE ${sql.join(' AND ')}` : '';
+      return db.prepare(`SELECT * FROM media_assets ${clause} ORDER BY created_at DESC, asset_id LIMIT ?`)
+        .all(...values, limit).map(decorateAsset);
+    },
+    deleteAsset(id) {
+      const existing = api.getAsset(id);
+      if (!existing) return { deleted: false, asset_id: String(id) };
+      db.prepare('DELETE FROM media_assets WHERE asset_id=?').run(String(id));
+      return { deleted: true, asset_id: String(id) };
     },
   };
   return api;

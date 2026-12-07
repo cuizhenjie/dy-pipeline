@@ -1,3 +1,5 @@
+import { resolveCloneAssets } from './assetLibrary.mjs';
+
 // 发布门禁只看这三项是否已由运营人员填写。不按编号格式推断真伪，也不访问政府部门接口。
 const CREDENTIAL_FIELDS = [
   { key: 'institutionLicense', label: '机构许可' },
@@ -268,6 +270,7 @@ export class MedAiStudio {
     const items = soyoungSlugs?.length
       ? soyoungSlugs.map(slug => this.db.getSoyoungItem(slug)).filter(Boolean)
       : this.db.listSoyoungItems({ category, limit: 30 });
+    // 热点排序只读本地作品库。不在这里接入外部榜单或新的采集源。
     const hotWorks = this.db.listWorks({
       ...(keyword ? { keyword } : {}),
       sort: 'engagement_desc',
@@ -325,7 +328,7 @@ export class MedAiStudio {
     });
   }
 
-  createClonePlan({ workId = null, soyoungSlug = null, persona = 'doctor_ip' } = {}) {
+  createClonePlan({ workId = null, soyoungSlug = null, persona = 'doctor_ip', assetIds = [] } = {}) {
     const work = workId ? this.db.getWork(workId) : null;
     if (workId && !work) {
       throw Object.assign(new Error('作品不存在，无法生成克隆建议'), { status: 404, code: 'work_not_found' });
@@ -379,6 +382,13 @@ export class MedAiStudio {
       });
     }
 
+    // 镜号只挂素材库里已授权的自有/获授权素材。不读取 media_downloads。
+    const referenced = resolveCloneAssets(this.db, assetIds, { explicitProjectSlug: soyoungSlug || null });
+    shots.forEach((shot, index) => {
+      shot.shotNo = index + 1;
+      shot.assetId = referenced[index]?.asset_id ?? null;
+    });
+
     const payload = {
       persona: chosenPersona,
       targetProject: item ? { slug: item.slug, name: item.name, category: item.category } : null,
@@ -398,6 +408,16 @@ export class MedAiStudio {
         ],
       },
       shots,
+      referencedAssets: referenced.map(asset => ({
+        asset_id: asset.asset_id,
+        title: asset.title,
+        source: asset.source,
+        authorization_status: asset.authorization_status,
+        soyoung_slug: asset.soyoung_slug,
+        file_name: asset.file_name,
+        file_path: asset.file_path,
+      })),
+      assetPolicy: '分镜只引用本账号成片或已授权素材。他人作品下载不会进入素材库，也不能作为克隆复用画面。',
       followUpTopics: [
         `${projectName}术后 1-7 天正确修护顺序，哪些护肤成分先停用？`,
         `预算 5 千到 1 万做${item?.category || '面部抗衰'}，单项目和联合方案怎么排先后？`,
