@@ -3,6 +3,19 @@ import { setDisabled, Badge, EmptyState, Table, enhanceForms, Modal, CommentCard
 const $ = id => document.getElementById(id)
 const values = form => Object.fromEntries([...new FormData(form)].filter(([,v]) => typeof v === 'string' && v.trim()).map(([k,v]) => [k,v.trim()]))
 const count = v => v == null ? '未获取' : Number(v).toLocaleString('zh-CN')
+// 导出文件名与管道侧 comments-full-<date>.csv 保持一致：日期取 Asia/Shanghai 当天（与看板其它时间戳同一时区）。
+export function commentsExportFileName(date = new Date()) {
+  const moment = date instanceof Date && Number.isFinite(date.valueOf()) ? date : new Date()
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(moment)
+  return `comments-full-${day}.csv`
+}
+// 导出链接：只带筛选条件，不带分页参数 —— 导出的是「全部筛选结果」，不是当前这一页。
+export function commentsExportUrl(params = {}) {
+  const filters = { ...params }
+  delete filters.limit
+  delete filters.offset
+  return `/douyin-pipeline/api/comments?${new URLSearchParams({...filters,format:'fullcsv'})}`
+}
 const option = (value, label, selected = '') => `<option value="${esc(value)}" ${String(value) === String(selected) ? 'selected' : ''}>${esc(label)}</option>`
 const metricNames = { digg_count:'点赞量', comment_count:'评论量', share_count:'分享量', collect_count:'收藏量', last_collected_at:'最近采集时间', collection_status:'采集状态', incomplete_flags:'不完整原因', aweme_id:'作品 ID', url:'标准作品链接' }
 const stateNames = { valid:'有效', invalid:'无效', duplicate:'重复源行', preview:'待提交', committed:'已提交采集', ready:'待回传', updated:'已回传', unmatched:'未匹配', skipped:'已跳过', failed:'失败', uncertain:'结果待核对', conflict:'内容冲突', completed:'已完成', partial:'部分完成', executing:'执行中' }
@@ -139,7 +152,11 @@ export function createExchange({ request, withBusy, announce, reportError, showV
     if (kind === 'accounts') {
       Table($('accounts-rows'),result.accounts?.length ? result.accounts.map(a => `<tr><td><strong>${esc(a.nickname || '未知昵称')}</strong><small>${esc(a.douyin_id || '抖音号未获取')}</small><small class="mono">${esc(a.sec_uid || '')}</small></td><td class="num">${count(a.follower_count)}</td><td class="num">${count(a.works_count)}</td><td class="num">${count(a.digg_count)} / ${count(a.comment_count)} / ${count(a.share_count)}<small><span class="nowrap">已知作品覆盖：</span>${count(a.known_digg_count)} / ${count(a.known_comment_count)} / ${count(a.known_share_count)}</small></td><td>${formatTimestamp(a.last_collected_at)}</td></tr>`).join('') : EmptyState('没有匹配的博主。',{columns:5}))
     } else {
-      $('comments-export').href = `/douyin-pipeline/api/comments?${new URLSearchParams({...params,format:'fullcsv'})}`
+      // href 与 download 一起更新：download 属性会覆盖响应头里的文件名，两处必须同步，
+      // 筛选条件变化后不会拿到名不副实的文件（文件名与内容不一致）。
+      const exportLink = $('comments-export')
+      exportLink.href = commentsExportUrl(params)
+      exportLink.download = commentsExportFileName()
       const rows = result.comments || []
       const groups = new Map()
       for (const row of rows) {

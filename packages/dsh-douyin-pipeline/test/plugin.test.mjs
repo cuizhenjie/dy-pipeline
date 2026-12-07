@@ -11,14 +11,21 @@ import { buildReportHtml } from '../lib/report-export.js'
 import { renderReport, safeWorkUrl, escapeHtml } from '../dashboard/report-view.js'
 import { snapshot } from './fixture.mjs'
 
-async function fixture(t, implementation, rawImplementation) {
+async function fixture(t, implementation, rawImplementation, assetMap) {
   const calls = []
   const server = createServer(createHandler({
     requestUpstream: async (...args) => {
       calls.push(args)
       return implementation ? implementation(...args) : { status: 200, text: JSON.stringify({ ok: true }), contentType: 'application/json' }
     },
-    ...(rawImplementation ? { requestRaw: rawImplementation } : {}),
+    // CSV 走字节流：默认把上游结果转成字节（保留 BOM），形状与真实 requestPipelineRaw 一致。
+    requestRaw: async (...args) => {
+      calls.push(args)
+      if (rawImplementation) return rawImplementation(...args)
+      const result = implementation ? await implementation(...args) : { status: 200, text: JSON.stringify({ ok: true }), contentType: 'application/json' }
+      return { status: result.status, contentType: result.contentType || 'text/csv', contentDisposition: result.contentDisposition || '', bytes: Buffer.from(result.text ?? '', 'utf8') }
+    },
+    ...(assetMap ? { assets: assetMap } : {}),
   }))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
@@ -113,9 +120,9 @@ test('input failures return actionable errors and request body is byte-limited',
   await assert.rejects(() => readJson(req, 100), error => error.status === 413)
 })
 
-test('upstream status and CSV content are preserved without JSON conversion', async t => {
+test('upstream status is preserved and CSV keeps its BOM bytes without JSON conversion', async t => {
   const f = await fixture(t, async (_method, path) => path.includes('csv')
-    ? { status: 200, text: '\ufeff作品,评论\r\n1,"中文,内容"' }
+    ? { status: 200, text: '\ufeff作品,评论\r\n1,"中文,内容"', contentType: 'text/csv', contentDisposition: 'attachment; filename="works-2026-12-05.csv"' }
     : { status: 409, text: '{"error":"keyword_source_managed"}' })
   const denied = await fetch(f.url + '/api/keywords')
   assert.equal(denied.status, 409)
@@ -123,7 +130,40 @@ test('upstream status and CSV content are preserved without JSON conversion', as
   const csv = await fetch(f.url + '/api/works?source=internal&format=csv')
   assert.match(csv.headers.get('content-type'), /text\/csv/)
   assert.match(csv.headers.get('content-disposition'), /attachment/)
-  assert.match(await csv.text(), /中文,内容/)
+  // 字节层断言：text() 会剥掉 BOM，用它断言会误判「有 BOM」。
+  const bytes = Buffer.from(await csv.arrayBuffer())
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf])
+  assert.match(bytes.toString('utf8'), /中文,内容/)
+})
+
+test('宽表导出 format=fullcsv 按 CSV 处理并透传管道给的文件名', async t => {
+  const f = await fixture(t, async (_method, path) => path.includes('fullcsv')
+    ? { status: 200, text: '\ufeff评论ID,医美分类\r\n1,未分类', contentType: 'text/csv', contentDisposition: 'attachment; filename="comments-full-2026-12-05.csv"' }
+    : { status: 200, text: '{"ok":true}', contentType: 'application/json' })
+  const response = await fetch(f.url + '/api/comments?format=fullcsv')
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /text\/csv/)
+  assert.match(response.headers.get('content-disposition'), /comments-full/)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf])
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(f.calls[0].slice(0, 2), ['GET', '/comments?format=fullcsv'])
+})
+
+test('按作品读/清空评论仍是同一条合并路由，GET 与 DELETE 都能到管道', async t => {
+  const f = await fixture(t, async () => ({ status: 200, text: JSON.stringify({ ok: true }), contentType: 'application/json' }))
+  assert.equal((await fetch(f.url + '/api/works/123/comments')).status, 200)
+  assert.equal((await fetch(f.url + '/api/works/123/comments', { method: 'DELETE', headers: f.write })).status, 200)
+  assert.deepEqual(f.calls.map(call => call.slice(0, 2)), [['GET', '/works/123/comments'], ['DELETE', '/works/123/comments']])
+})
+
+test('白名单里有但随包文件缺失时回 404 与可读原因，不再报 502', async t => {
+  const f = await fixture(t, undefined, undefined, new Map([['/missing-asset.js', ['missing-asset.js', 'text/javascript']]]))
+  const response = await fetch(f.url + '/missing-asset.js')
+  assert.equal(response.status, 404)
+  const body = await response.json()
+  assert.equal(body.error, 'asset_not_found')
+  assert.match(body.message, /缺失/)
 })
 
 test('report deletion is proxied to the pipeline and absent ids stay 404', async t => {

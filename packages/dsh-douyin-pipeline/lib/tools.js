@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { api, requestPipeline, pluginConfig, runJobAndWait, fmtJob, truncate } from './pipeline.js'
+import { api, requestPipelineRaw, ensureCsvBom, pluginConfig, runJobAndWait, fmtJob, truncate } from './pipeline.js'
 import { buildReportHtml } from './report-export.js'
 
 const string = (description, extra = {}) => ({ type: 'string', description, ...extra })
@@ -103,7 +103,8 @@ export const TOOLS = [
   define('douyin_comment_list', '跨作品查询本地评论及实际回复对象，不代表平台全量，不推断意向。CSV 导出所有匹配结果。日期按评论首次采集时间。', {workId:string('作品 ID'),account:string('账号'),q:string('评论内容'),level:string('评论层级',{enum:['all','primary','reply']}),since:date,until:date,limit:string('页大小'),offset:string('偏移'),format:string('输出格式',{enum:['json','csv']})}, [], async a => {
     if (a.workId) numericId(a.workId)
     const path = `/comments?${query(a,['workId','account','q','level','since','until','limit','offset','format'])}`
-    if (a.format === 'csv') { const result = await requestPipeline('GET',path); if(result.status !== 200) throw Error(`导出失败（${result.status}）`); return exportFile('douyin-comments','csv',result.text) }
+    // CSV 导出走字节流：requestPipeline 的 response.text() 会剥掉 BOM，导出的文件在 Excel 里是乱码。
+    if (a.format === 'csv') { const result = await requestPipelineRaw('GET',path); if(result.status !== 200) throw Error(`导出失败（${result.status}）`); return exportFile('douyin-comments','csv',ensureCsvBom(result.bytes)) }
     return truncate(JSON.stringify(await api('GET',path)))
   }),
   define('douyin_writeback', '多维表格回传：preview 冻结逐行改动；execute 才真实写入；get 仅查结果。普通模式明确指定作品 IDs、目标和字段；importId 模式从原导入批次回填解析 ID/标准链接，不允许更换目标。重复 ID 多行都会受影响，执行前核对预览与用户授权。失败/不确定不自动重放，不创建表列、不覆盖原分享列。', {
@@ -149,9 +150,9 @@ export const TOOLS = [
   }, [], async a => {
     const qs = query(a, ['source', 'keyword', 'account', 'url', 'since', 'until', 'sort', 'limit', 'offset', 'format'])
     if (a.format === 'csv') {
-      const result = await requestPipeline('GET', `/works?${qs}`)
+      const result = await requestPipelineRaw('GET', `/works?${qs}`)
       if (result.status !== 200) throw new Error(`导出失败（${result.status}）`)
-      return exportFile('douyin-works', 'csv', result.text)
+      return exportFile('douyin-works', 'csv', ensureCsvBom(result.bytes))
     }
     const result = await api('GET', `/works?${qs}`)
     return `匹配 ${result.total ?? result.works.length} 条，本页 ${result.works.length} 条：\n${truncate(result.works.map(workText).join('\n'))}`
@@ -159,9 +160,9 @@ export const TOOLS = [
   define('douyin_comments', '查看已采集一级评论及二级回复。返回评论 ID、父评论 ID、时间和原文；不做意向、情绪或真实性判断。format=csv 导出当前作品本地评论。', { id: string('作品 ID'), format: string('json 或 csv', { enum: ['json', 'csv'] }) }, ['id'], async a => {
     const id = numericId(a.id)
     if (a.format === 'csv') {
-      const result = await requestPipeline('GET', `/works/${id}/comments.csv`)
+      const result = await requestPipelineRaw('GET', `/works/${id}/comments.csv`)
       if (result.status !== 200) throw new Error(`导出失败（${result.status}）`)
-      return exportFile('douyin-comments', 'csv', result.text)
+      return exportFile('douyin-comments', 'csv', ensureCsvBom(result.bytes))
     }
     return truncate(JSON.stringify(await api('GET', `/works/${id}/comments`), null, 2))
   }),

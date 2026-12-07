@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createHandler } from '../lib/index.js'
 import { Badge, Reason, EmptyState, Field, StatCard, TaskItemLabel, formatTimestamp, CommentCard, beginBusy, setDisabled } from '../dashboard/components.js'
-import { importStatusLabel, mappingOptions, statusLabel, writebackFieldAllowed } from '../dashboard/exchange.js'
+import { commentsExportFileName, commentsExportUrl, importStatusLabel, mappingOptions, statusLabel, writebackFieldAllowed } from '../dashboard/exchange.js'
 import { renderReport, explainCode } from '../dashboard/report-view.js'
 import { matchReport, reportHash } from '../dashboard/router.js'
 import { buildReportHtml } from '../lib/report-export.js'
@@ -233,6 +233,35 @@ test('exchange mapping renders untrusted labels as text and restricts metric col
   assert.equal(statusLabel('uncertain'), '结果待核对')
 })
 
+test('评论导出链接带真实 .csv 文件名，导出取全部筛选结果，页面没有内联脚本或样式', async t => {
+  const workbench = await serve(t)
+  const [html, exchange] = await Promise.all([source('index.html'), source('exchange.js')])
+  // 下载链接自带文件名：download 属性会覆盖响应头里的文件名，值必须是 .csv，否则用户拿到的是没有扩展名的文件。
+  const link = html.match(/<a id="comments-export"[^>]*>/)
+  assert.ok(link, '评论导出链接存在')
+  const fileName = link[0].match(/download="([^"]*)"/)
+  assert.ok(fileName, '评论导出链接带 download 属性')
+  assert.ok(fileName[1].endsWith('.csv'), fileName[1])
+  // 文案、class、id 不变。
+  assert.match(html, /<a id="comments-export" class="button" download="[^"]+\.csv">导出筛选结果 CSV<\/a>/)
+  // 文件名与管道侧 comments-full-<date>.csv 一致；日期取 Asia/Shanghai 当天，不是 UTC（东八区凌晨跨日）。
+  assert.equal(commentsExportFileName(new Date('2026-12-05T04:00:00Z')), 'comments-full-2026-12-05.csv')
+  assert.equal(commentsExportFileName(new Date('2026-12-04T16:30:00Z')), 'comments-full-2026-12-05.csv')
+  assert.equal(commentsExportFileName(new Date('2026-12-04T15:59:00Z')), 'comments-full-2026-12-04.csv')
+  assert.match(commentsExportFileName(), /^comments-full-\d{4}-\d{2}-\d{2}\.csv$/)
+  // 导出链接只带筛选条件，不带分页参数：导出的是全部筛选结果，不是当前这一页。
+  assert.equal(commentsExportUrl({ q: '医美', limit: '100', offset: '200' }), '/douyin-pipeline/api/comments?q=%E5%8C%BB%E7%BE%8E&format=fullcsv')
+  assert.equal(commentsExportUrl({}), '/douyin-pipeline/api/comments?format=fullcsv')
+  // href 与 download 在同一处同步更新：筛选变化后文件名与内容不会脱节。
+  const href = exchange.indexOf('exportLink.href = commentsExportUrl(params)')
+  const download = exchange.indexOf('exportLink.download = commentsExportFileName()')
+  assert.ok(href > 0 && download > href && download - href < 200, 'href 与 download 一起设置')
+  // 页面没有内联脚本、内联样式或事件处理属性（CSP 是 script-src 'self'; style-src 'self'）。
+  const body = await (await fetch(`${workbench.origin}/`)).text()
+  assert.ok(!/<style\b|<script(?![^>]*\ssrc=)|\son[a-z]+=/i.test(body), '页面没有内联样式、内联脚本或事件处理属性')
+  assert.ok(!/\sstyle=|\son[a-z]+=/i.test(link[0]), '导出链接自身没有内联样式或事件处理属性')
+})
+
 test('dynamic Field enhancement keeps unique IDs and each label points to its own control', () => {
   const controls = []
   const doc = { getElementById: id => controls.find(control => control.id === id) || null }
@@ -306,4 +335,24 @@ test('采集后端启停入口只在有 preload 桥时出现，停止走确认�
   assert.match(html, /id="backend-state-badge"/)
   assert.match(html, /id="backend-stop"/)
   assert.match(html, /id="backend-start"/)
+})
+
+test('任务页 3 秒轮询、其他视图 10 秒，跑完一轮再排下一次', async () => {
+  const app = await source('app.js')
+  // 任务页看的是进行中的任务：暂停/恢复的过渡状态最多 3 秒可见，其他视图维持 10 秒省电。
+  assert.match(app, /state\.view === 'tasks' \? 3_000 : 10_000/)
+  // 自排程（跑完再排，不叠加）：页面隐藏时由 poll 自身的守卫短路。
+  assert.match(app, /void poll\(\)\.finally\(schedulePoll\)/)
+  assert.match(app, /clearTimeout\(timer\)/)
+  assert.doesNotMatch(app, /setInterval\(poll/)
+})
+
+test('失败任务的同一条提示只渲染一次', async () => {
+  const app = await source('app.js')
+  // 不完整标记与错误码常落到同一条兜底文案（数据状态需要核对）：先收集再去重。
+  assert.match(app, /const notes = job => \{/)
+  assert.match(app, /const list = \[\.\.\.flagList\(job\.incomplete_flags\)\.map\(Reason\)\]/)
+  assert.match(app, /\[\.\.\.new Set\(list\)\]\.map/)
+  // 旧的两段式内联渲染不应残留在完整表格行里。
+  assert.doesNotMatch(app, /flagList\(job\.incomplete_flags\)\.map\(flag => `<small>\$\{Reason/)
 })

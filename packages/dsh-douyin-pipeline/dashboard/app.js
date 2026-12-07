@@ -187,7 +187,13 @@ function renderJobRows(jobs, compact = false) {
   if (compact) return jobs.map(job => `<div class="job-row"><div><strong>${esc(types[job.type] || job.type)} · ${esc(job.target || '未指定目标')}</strong><p>${time(job.started_at)} · 入库 ${num(job.works_kept)} · 新评论 ${num(job.comments_collected)}</p></div><div>${badge(job.status)}${works(job)}</div></div>`).join('')
   // 行内放类型、目标、任务号与起止时间。任务号不折行（窄列里省略，完整值在悬停提示和详情里）；
   // 时间点整体不拆开，避免日期被拦腰折断。
-  return jobs.map(job => { const point = jobTimePoint(job); return `<tr><td><strong>${esc(types[job.type] || job.type)}</strong><small>${esc(job.target || '')}</small><small class="mono job-id" title="${esc(job.job_id)}">${esc(job.job_id)}</small></td><td>${badge(job.status)}${flagList(job.incomplete_flags).map(flag => `<small>${Reason(flag)}</small>`).join('')}${job.error_code && !isJobControlCode(job.error_code) ? `<small>${Reason(job.error_code)}</small>` : ''}</td><td class="num">${num(job.works_found)} / ${num(job.works_kept)} / ${num(job.comments_collected)}</td><td class="cell-time">${time(job.started_at)}<small>${point.label} <span class="nowrap">${point.value}</span></small></td><td><div class="cell-actions"><button data-job="${esc(job.job_id)}">详情</button>${works(job)}${JobControls(job, jobGate.has(job.job_id))}</div></td></tr>` }).join('')
+  // 不完整标记与错误码常落到同一条兜底提示：先收集再去重，同一行不重复渲染同一句话。
+  const notes = job => {
+    const list = [...flagList(job.incomplete_flags).map(Reason)]
+    if (job.error_code && !isJobControlCode(job.error_code)) list.push(Reason(job.error_code))
+    return [...new Set(list)].map(text => `<small>${text}</small>`).join('')
+  }
+  return jobs.map(job => { const point = jobTimePoint(job); return `<tr><td><strong>${esc(types[job.type] || job.type)}</strong><small>${esc(job.target || '')}</small><small class="mono job-id" title="${esc(job.job_id)}">${esc(job.job_id)}</small></td><td>${badge(job.status)}${notes(job)}</td><td class="num">${num(job.works_found)} / ${num(job.works_kept)} / ${num(job.comments_collected)}</td><td class="cell-time">${time(job.started_at)}<small>${point.label} <span class="nowrap">${point.value}</span></small></td><td><div class="cell-actions"><button data-job="${esc(job.job_id)}">详情</button>${works(job)}${JobControls(job, jobGate.has(job.job_id))}</div></td></tr>` }).join('')
 }
 async function loadOverview() {
   const revision = ticket('overview')
@@ -752,11 +758,14 @@ async function poll() {
   catch (error) { reportError(error) }
   finally { state.pollBusy = false }
 }
-const timer = setInterval(poll, 10_000)
+// 任务页看的是进行中的任务：3 秒一轮；其他视图 10 秒。跑完一轮再排下一次，不叠加。
+let timer = null
+const schedulePoll = () => { timer = setTimeout(() => { void poll().finally(schedulePoll) }, state.view === 'tasks' ? 3_000 : 10_000) }
+schedulePoll()
 const visibility = () => { if (!document.hidden) poll() }
 document.addEventListener('visibilitychange', visibility)
 window.addEventListener('pagehide', () => {
-  state.stopped = true; exchange.dispose(); clearInterval(timer); state.reportDispose?.(); detailModal.dispose(); confirmModal.dispose(); jobModal.dispose()
+  state.stopped = true; exchange.dispose(); clearTimeout(timer); state.reportDispose?.(); detailModal.dispose(); confirmModal.dispose(); jobModal.dispose()
   state.requests.forEach(controller => controller.abort()); state.requests.clear()
   window.removeEventListener('message', hostMessage); window.removeEventListener('hashchange', onHashChange); document.removeEventListener('visibilitychange', visibility); prefersDark.removeEventListener('change', localTheme)
 }, { once: true })

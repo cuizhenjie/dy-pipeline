@@ -103,8 +103,31 @@ test('CSV and report tools use shared authentication and create unique files onl
   assert.equal(files.length, 3)
   const html = await readFile(join(dir, files.find(name => name.endsWith('.html'))), 'utf8')
   assert.match(html, /connect-src 'none'/)
+  // 导出的 CSV 必须带 UTF-8 BOM，否则 Windows Excel 打开是乱码。
+  const csvFiles = files.filter(name => name.endsWith('.csv'))
+  assert.equal(csvFiles.length, 2)
+  for (const name of csvFiles) {
+    const bytes = await readFile(join(dir, name))
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], name)
+    assert.ok((await readFile(join(dir, name), 'utf8')).startsWith('\ufeff'), name)
+  }
   assert.ok(calls.every(call => call.options.headers.Authorization === 'Bearer test-token'))
   assert.ok(calls.every(call => call.options.method === 'GET'))
+})
+
+test('CSV 导出一定以 UTF-8 BOM 开头：上游没带 BOM 也补上', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'douyin-plugin-bom-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  environment(t, 'PIPELINE_EXPORT_DIR', dir)
+  environment(t, 'PIPELINE_BASE_URL', 'http://127.0.0.1:4770')
+  await fakeFetch(t, () => new Response('作品ID,点赞量\r\n1,10', { headers: { 'Content-Type': 'text/csv' } }))
+  const result = await byName.douyin_works.execute({ source: 'internal', format: 'csv' })
+  const file = result.output.replace('已导出：', '')
+  const bytes = await readFile(file)
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf])
+  const text = await readFile(file, 'utf8')
+  assert.ok(text.startsWith('\ufeff'))
+  assert.match(text, /作品ID,点赞量/)
 })
 
 test('request errors preserve business status without exposing token', async t => {

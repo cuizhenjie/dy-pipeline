@@ -122,7 +122,7 @@ export async function readJson(req, limit = 65_536) {
 }
 
 // requestUpstream：转发到本机管道服务的调用（可注入，测试用）；与工作台前端 app.js 里的 request 不是同一个函数。
-export function createHandler({ requestUpstream = requestPipeline, requestRaw = requestPipelineRaw, exportHtml = buildReportHtml } = {}) {
+export function createHandler({ requestUpstream = requestPipeline, requestRaw = requestPipelineRaw, exportHtml = buildReportHtml, assets: assetMap = assets } = {}) {
   return async function handler(req, res) {
     try {
       if (!req.url?.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\') || /%2e|%2f|%5c/i.test(req.url.split('?')[0])) throw fail('无效请求路径', 400)
@@ -177,16 +177,34 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
         res.once('close', stop)
         try {
           const target = upstreamTarget(path, url.searchParams)
+          // CSV 判定：宽表导出 format=fullcsv 与 format=csv、.csv 路径同属 CSV。
+          const csv = path.endsWith('.csv') || ['csv', 'fullcsv'].includes(url.searchParams.get('format'))
+          if (csv && (req.method === 'GET' || req.method === 'HEAD')) {
+            // ⚠️ CSV 必须走字节流：response.text() 按 UTF-8 解码时会剥掉 BOM，
+            //   转发出去的文件首字节变成「作」字（E4 BD 9C），Windows Excel 打开即乱码。
+            const result = await requestRaw(req.method, target, { signal: abort.signal })
+            if (result.status !== 200) return respond(res, result.status, result.bytes.toString('utf8'))
+            return respond(res, 200, result.bytes, 'text/csv; charset=utf-8', {
+              // 透传管道给的文件名（如 comments-full-2026-12-05.csv），不要统一改名。
+              'content-disposition': result.contentDisposition || 'attachment; filename="douyin-data.csv"',
+            })
+          }
           const result = await requestUpstream(req.method, target, body, { signal: abort.signal })
-          const csv = path.endsWith('.csv') || url.searchParams.get('format') === 'csv'
           return respond(res, result.status, result.text, csv && result.status === 200 ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
             csv && result.status === 200 ? { 'content-disposition': 'attachment; filename="douyin-data.csv"' } : {})
         } finally { res.off('close', stop) }
       }
       if (!['GET', 'HEAD'].includes(req.method)) throw fail(`不允许此请求方法（${req.method} ${rest}；静态资源仅支持 GET）`, 405)
-      const asset = assets.get(rest)
+      const asset = assetMap.get(rest)
       if (!asset) throw fail('未找到', 404)
-      const content = await readFile(new URL(`../dashboard/${asset[0]}`, import.meta.url))
+      if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(asset[0]) || asset[0].includes('..')) throw fail('未找到', 404)
+      let content
+      try {
+        content = await readFile(new URL(`../dashboard/${asset[0]}`, import.meta.url))
+      } catch {
+        // 随包资源缺失（安装副本不完整）是「找不到」，不是管道故障：回 404 + 可读原因，别用 502 误导排障。
+        throw Object.assign(fail(`静态资源缺失：${asset[0]}，安装副本可能不完整，请重新安装插件包`, 404), { code: 'asset_not_found' })
+      }
       return respond(res, 200, req.method === 'HEAD' ? '' : content, asset[1].startsWith('text/') ? `${asset[1]}; charset=utf-8` : asset[1], {
         // ⚠️ 静态资源必须 no-store：面板是「本地自用工具」，改完代码刷新页面就要生效。
         //   带 ?v= 版本号只是兜底（开发者仍可能忘记 bump）→ 直接不缓存最省事。

@@ -56,6 +56,12 @@ export async function requestPipeline(method, path, body, options = {}) {
   return { status: response.status, contentType: response.headers.get('content-type') || 'application/json', text: await response.text() }
 }
 
+/** CSV 导出必须以 UTF-8 BOM 开头：Windows Excel 靠 BOM 识别 UTF-8，缺了就中文乱码。 */
+export function ensureCsvBom(bytes) {
+  const text = Buffer.from(bytes).toString('utf8')
+  return text.startsWith('\ufeff') ? text : '\ufeff' + text
+}
+
 export async function requestPipelineRaw(method, path, options = {}) {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new PipelineError('无效管道路径', 400, 'invalid_path')
   const cfg = pluginConfig()
