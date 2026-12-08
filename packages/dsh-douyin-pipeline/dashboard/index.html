@@ -12,7 +12,9 @@
 <link rel="preload" href="/douyin-pipeline/fonts/lustria-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/douyin-pipeline/styles.css">
 <link rel="stylesheet" href="/douyin-pipeline/report.css">
-<script type="module" src="/douyin-pipeline/app.js?v=20261204b"></script>
+<link rel="stylesheet" href="/douyin-pipeline/creative.css">
+<link rel="stylesheet" href="/douyin-pipeline/work-analysis.css">
+<script type="module" src="/douyin-pipeline/app.js?v=20261207"></script>
 </head>
 <body>
 <!-- 图标雪碧图：Lucide（ISC，见 licenses/LUCIDE-LICENSE.txt），线性单色，随 currentColor 取色 -->
@@ -26,8 +28,10 @@
 <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
 <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/></symbol>
 <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></symbol>
-<symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+<symbol id="i-library" viewBox="0 0 24 24"><rect x="3" y="5" width="4" height="15" rx="1"/><rect x="8" y="5" width="4" height="15" rx="1"/><path d="m14 6 4-1 4 14-4 1z"/></symbol>
+<symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4m-4 6h4m10-6h4m-4 6h4"/></symbol>
 <symbol id="i-menu" viewBox="0 0 24 24"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
 <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
@@ -50,9 +54,9 @@
 <button class="skip-link" type="button" id="skip-content">跳到主要内容</button>
 <div class="app-shell">
   <aside class="app-nav" id="app-nav">
-    <a class="brand" href="#overview" aria-label="3COOL 医美自媒体 AI 助手，回到概览">
+    <a class="brand" href="#overview" aria-label="3COOL AI助手，回到概览">
       <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 128 128" width="32" height="32" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="120" height="120" rx="18" fill="#111111"/><path d="M24 34 H104 L96 56 H24 Z" fill="#3ECF8E"/><path d="M24 62 H104 L96 84 H24 Z" fill="#3ECF8E"/><path d="M24 90 H104 L96 112 H24 Z" fill="#3ECF8E"/></svg></span>
-      <span class="brand-text"><strong>3COOL</strong><small>医美自媒体 AI 助手</small></span>
+      <span class="brand-text"><strong>3COOL</strong><small>AI助手</small></span>
     </a>
     <nav id="navigation-root" class="nav" aria-label="工作台导航">
       <ul class="nav-list">
@@ -66,21 +70,24 @@
       </ul>
       <p class="nav-eyebrow" id="nav-group-insight"><span class="zh">洞察</span><span class="en">Insight</span></p>
       <ul class="nav-list" aria-labelledby="nav-group-insight">
+        <li><a class="nav-link" href="#worklist" data-view="worklist"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg><span>作品列表</span></a></li>
         <li><a class="nav-link" href="#accounts" data-view="accounts"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>博主列表</span></a></li>
         <li><a class="nav-link" href="#comments" data-view="comments"><svg class="icon" aria-hidden="true"><use href="#i-message"/></svg><span>评论列表</span></a></li>
         <li><a class="nav-link" href="#reports" data-view="reports"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span>报告库</span></a></li>
       </ul>
       <p class="nav-eyebrow" id="nav-group-create"><span class="zh">创作</span><span class="en">Create</span></p>
       <ul class="nav-list" aria-labelledby="nav-group-create">
+        <li><a class="nav-link" href="#materials" data-view="materials"><svg class="icon" aria-hidden="true"><use href="#i-library"/></svg><span>素材库</span></a></li>
+        <li><a class="nav-link" href="#breakdowns" data-view="breakdowns"><svg class="icon" aria-hidden="true"><use href="#i-film"/></svg><span>爆款拆解</span></a></li>
         <li><a class="nav-link" href="#studio" data-view="studio"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg><span>AI 选题与拆解</span></a></li>
         <li><a class="nav-link" href="#soyoung" data-view="soyoung"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span>医美百科词库</span></a></li>
       </ul>
-      <p class="nav-eyebrow" id="nav-group-data"><span class="zh">数据</span><span class="en">Data</span></p>
-      <ul class="nav-list" aria-labelledby="nav-group-data">
-        <li><a class="nav-link" href="#imports" data-view="imports"><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg><span>数据导入</span></a></li>
+      <p class="nav-eyebrow" id="nav-group-manage"><span class="zh">管理</span><span class="en">Manage</span></p>
+      <ul class="nav-list" aria-labelledby="nav-group-manage">
+        <li><a class="nav-link" href="#settings" data-view="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span>管理设置</span></a></li>
       </ul>
     </nav>
-    <footer class="nav-footer"><span class="nav-status"><span class="status-dot" data-status-dot aria-hidden="true"></span>本机数据工作台</span><span class="version">插件 0.5.0</span></footer>
+    <footer class="nav-footer"><span class="nav-status"><span class="status-dot" data-status-dot aria-hidden="true"></span>本机数据工作台</span><span class="version">插件 0.8.2</span></footer>
   </aside>
   <div class="nav-backdrop" id="nav-backdrop" hidden></div>
 
@@ -97,6 +104,7 @@
           <button id="backend-stop" class="icon-button" type="button" aria-label="停止采集后端" title="停止采集后端" hidden><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg></button>
           <button id="backend-start" class="icon-button" type="button" aria-label="启动采集后端" title="启动采集后端" hidden><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
         </span>
+        <button id="douyin-account" type="button" aria-haspopup="dialog" aria-controls="douyin-session-dialog">抖音登录</button>
         <button id="refresh-page" class="icon-button" type="button" aria-label="刷新当前页面" title="刷新当前页面"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
     </header>
@@ -123,11 +131,11 @@
               <h1 id="overview-title">采集概览</h1>
               <p class="lead">外部关键词发现与内部矩阵跟踪，汇入同一份可核对的数据。</p>
             </div>
-            <a class="button primary" href="#works" data-view="works">开始搜索与采集<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
+            <a class="button primary" href="#works" data-view="works">搜索抖音作品<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
           </div>
           <div class="stat-grid" id="overview-stats"><div class="empty">正在读取本机数据…</div></div>
           <ol class="flow" aria-label="推荐操作顺序">
-            <li><a href="#works" data-view="works"><span class="flow-num">01</span><strong>选词采集</strong><span>在作品搜索里用关键词查本地库，或直接发起抖音搜索采集。</span></a></li>
+            <li><a href="#works" data-view="works"><span class="flow-num">01</span><strong>搜索作品</strong><span>在抖音搜索作品或用户，打开作品详情或作者主页。</span></a></li>
             <li><a href="#tasks" data-view="tasks"><span class="flow-num">02</span><strong>跟进任务</strong><span>查看进度与失败原因，按需暂停、恢复或终止。</span></a></li>
             <li><a href="#comments" data-view="comments"><span class="flow-num">03</span><strong>查阅评论</strong><span>按作品或账号查本地已采评论，支持导出 CSV。</span></a></li>
             <li><a href="#reports" data-view="reports"><span class="flow-num">04</span><strong>生成报告</strong><span>固定快照保留每个数字的口径，可导出离线 HTML。</span></a></li>
@@ -146,44 +154,50 @@
               <h3 class="card-subheading">创作支持</h3>
               <ul class="entry-list">
                 <li><a class="text-button" href="#studio" data-view="studio">AI 选题与拆解<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a><span class="helper">热点选题、Hook 拆解与合规克隆分镜</span></li>
-                <li><a class="text-button" href="#soyoung" data-view="soyoung">医美百科词库<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a><span class="helper">新氧项目图谱裂变抖音搜索词</span></li>
+                <li><a class="text-button" href="#soyoung" data-view="soyoung">医美百科词库<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></a><span class="helper">按项目、品牌或痛点查找搜索词</span></li>
               </ul>
             </article>
           </div>
           <div class="scope-note"><strong>当前阶段的边界</strong><p>仅搜索、采集、整理、入库和确定性统计。数据可获取范围以实际接口、授权和采集结果为准；遇到登录或验证要求暂停处理。</p></div>
         </section>
 
-        <section id="view-imports" class="view" hidden aria-labelledby="imports-title" data-od-id="imports">
-          <div class="page-heading">
-            <div>
-              <p class="eyebrow"><span class="zh">数据</span><span class="en">Data</span></p>
-              <h1 id="imports-title">数据导入</h1>
-              <p class="lead">读取表格、核对字段与源行，再提交唯一作品采集。原分享列保持不变。</p>
+        <section id="view-settings" class="view" hidden aria-labelledby="settings-title" data-od-id="settings">
+          <div class="page-heading"><div>
+            <p class="eyebrow"><span class="zh">管理</span><span class="en">Manage</span></p>
+            <h1 id="settings-title">管理设置</h1>
+          </div></div>
+          <div id="settings-panel"></div>
+        </section>
+
+        <section id="view-worklist" class="view" hidden aria-labelledby="worklist-title" data-od-id="worklist">
+          <div class="page-heading"><div>
+            <p class="eyebrow"><span class="zh">洞察</span><span class="en">Insight</span></p>
+            <h1 id="worklist-title">作品列表</h1>
+            <p class="lead">浏览本机已入库的全部作品，可按来源、作者、命中关键词和采集时间筛选。</p>
+          </div></div>
+          <form id="worklist-filter" class="filter-panel" role="search" aria-label="筛选已入库作品">
+            <div class="filter-row">
+              <label class="grow">作品文案<input type="search" name="caption" maxlength="2048" placeholder="搜索作品文案"></label>
+              <label>来源<select name="source"><option value="all" selected>全部</option><option value="external">外部发现</option><option value="internal">内部矩阵</option></select></label>
+              <label>排序<select name="sort"><option value="published_desc">最新发布时间</option><option value="digg_desc">点赞由高到低</option><option value="engagement_desc">综合互动热度</option><option value="id">作品 ID</option></select></label>
+              <div class="filter-actions"><button class="button primary" type="submit">查询</button><button id="worklist-clear" type="button">重置</button></div>
             </div>
+            <details id="worklist-more" class="filter-more">
+              <summary><span>更多筛选</span><span class="helper">关键词、作者、链接与采集时间</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
+              <div class="filter-grid">
+                <label>命中关键词<input name="keyword" maxlength="200" placeholder="精确匹配关键词"></label>
+                <label>发布账号<input name="account" maxlength="2048" placeholder="抖音号 / 昵称"></label>
+                <label>作品链接 / ID<input name="url" maxlength="2048" placeholder="作品链接或数字 ID"></label>
+                <label>首次采集开始<input type="date" name="since"></label>
+                <label>首次采集截止<input type="date" name="until"></label>
+              </div>
+            </details>
+          </form>
+          <div class="card table-card">
+            <div class="table-toolbar"><span id="worklist-summary" role="status">正在读取…</span></div>
+            <div class="table-wrap"><table class="table-fixed works-table"><thead><tr><th>作品</th><th class="col-author">发布账号</th><th class="col-tags">命中关键词</th><th class="col-metrics num">赞 / 评 / 分享 / 收藏</th><th class="col-actions">操作</th></tr></thead><tbody id="worklist-rows"></tbody></table></div>
+            <div class="pagination" id="worklist-pagination"></div>
           </div>
-          <p id="integration-status" class="status-line">正在读取多维表格连接状态…</p>
-          <div class="matrix-columns">
-            <form id="bitable-import" class="card">
-              <div class="card-heading"><h2>多维表格</h2><span class="step-index">A</span></div>
-              <label>多维表格 URL<input name="url" type="url" required placeholder="粘贴飞书多维表格或知识库链接"></label>
-              <button type="submit" class="button">读取表结构</button>
-              <div id="import-tables"></div>
-              <button id="read-bitable" class="button" type="button" hidden>读取并预览源行</button>
-            </form>
-            <form id="excel-import" class="card">
-              <div class="card-heading"><h2>Excel 文件</h2><span class="step-index">B</span></div>
-              <label>选择 .xlsx 文件<input name="file" type="file" accept=".xlsx" required></label>
-              <label>表头行（可选）<input name="headerRow" type="number" min="1" max="50" step="1" placeholder="自动：首个非空行"></label>
-              <p class="helper">有标题说明行时填写实际字段名所在行号。留空自动使用首个非空行。</p>
-              <p class="helper">文件不超过 2 MiB；ID 列应为文本。公式、精度损失和冲突行不会猜测恢复。</p>
-              <button type="submit" class="button">上传并预览</button>
-            </form>
-          </div>
-          <article id="import-preview" class="card" hidden></article>
-          <article class="card">
-            <div class="card-heading"><h2>最近导入批次</h2></div>
-            <div id="import-history"></div>
-          </article>
         </section>
 
         <section id="view-accounts" class="view" hidden aria-labelledby="accounts-title" data-od-id="accounts">
@@ -237,27 +251,14 @@
             <div>
               <p class="eyebrow"><span class="zh">采集</span><span class="en">Collect</span></p>
               <h1 id="matrix-title">作品导入</h1>
-              <p class="lead">导入已授权作品链接，持续更新互动量与可访问评论。</p>
             </div>
           </div>
-          <div class="matrix-columns">
-            <form id="import-form" class="card">
-              <div class="card-heading"><h2>添加作品链接</h2><span class="step-index">01</span></div>
-              <label>作品链接或分享口令<textarea name="links" rows="9" required maxlength="30000" placeholder="每行一个链接或一段分享口令&#10;https://www.douyin.com/video/…&#10;https://v.douyin.com/…"></textarea></label>
-              <p class="helper">支持单条和批量。导入会请求抖音接口；重复作品关联到内部矩阵，保留已有外部来源。</p>
-              <button class="button primary" type="submit">提交链接采集<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
-            </form>
-            <div class="card">
-              <div class="card-heading"><h2>刷新已入库作品</h2><span class="step-index">02</span></div>
-              <p class="card-text">重新读取作品互动量和可访问评论；新增评论去重入库。</p>
-              <form id="refresh-form" class="stack">
-                <label>刷新范围<select name="scope"><option value="internal">作品导入</option><option value="external">外部关键词发现</option><option value="all">全部作品</option></select></label>
-                <label>指定作品 ID（可选）<textarea name="ids" rows="3" placeholder="以逗号或换行分隔；留空按所选范围刷新"></textarea></label>
-                <button type="submit" class="button">提交刷新任务</button>
-              </form>
-              <p class="helper">定时更新由管道服务配置管理。服务退出或设备休眠期间不会持续采集。</p>
-            </div>
-          </div>
+          <form id="import-form" class="card" aria-labelledby="import-links-title">
+            <div class="card-heading"><h2 id="import-links-title">添加作品链接</h2></div>
+            <label>作品链接或分享口令<textarea name="links" rows="7" required maxlength="30000" aria-describedby="import-help" placeholder="https://www.douyin.com/video/…&#10;https://v.douyin.com/…"></textarea></label>
+            <p class="helper" id="import-help">批量导入时每行一条。提交后可在「采集任务」查看进度。</p>
+            <button class="button primary" type="submit">提交链接采集<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
+          </form>
         </section>
 
         <section id="view-tasks" class="view" hidden aria-labelledby="tasks-title" data-od-id="tasks">
@@ -279,59 +280,10 @@
             <div>
               <p class="eyebrow"><span class="zh">采集</span><span class="en">Collect</span></p>
               <h1 id="works-title">作品搜索</h1>
-              <p class="lead">输入关键词，先查本地作品库；需要新数据时，用同一个词发起采集。下方是已收录的作品，默认显示全部来源，可切换为外部发现或内部矩阵。</p>
+
             </div>
           </div>
-          <form id="work-search" class="search-panel" role="search" aria-label="关键词搜索与采集">
-            <div class="search-bar">
-              <label class="grow">关键词<input id="search-keyword" name="keyword" type="search" maxlength="200" autocomplete="off" placeholder="输入关键词，如「面部提升」" required></label>
-              <datalist id="keyword-options"></datalist>
-              <button type="submit" class="button primary" id="search-local">搜索</button>
-              <button type="button" class="button" id="search-collect">采集此词</button>
-            </div>
-            <div class="search-options">
-              <label class="check-label"><input type="checkbox" id="collect-save" checked>采集后保存为关键词</label>
-              <p class="helper" id="search-hint">搜索只查本地作品库，不请求抖音；「采集此词」会提交一个关键词搜索任务。</p>
-            </div>
-          </form>
-          <section class="keyword-panel" aria-labelledby="keyword-title">
-            <div class="panel-heading">
-              <h2 id="keyword-title" class="panel-title">关键词</h2>
-              <div class="panel-actions">
-                <form id="keyword-form" class="keyword-add" autocomplete="off">
-                  <input type="hidden" name="id">
-                  <input name="word" maxlength="100" required placeholder="添加关键词，回车保存" aria-label="新增关键词">
-                  <button type="submit" class="button" id="keyword-save">添加</button>
-                </form>
-                <button type="button" class="button" id="search-enabled">采集全部启用词</button>
-              </div>
-            </div>
-            <p class="helper" id="keyword-mode">正在读取关键词来源…</p>
-            <ul class="keyword-pills" id="keyword-rows" aria-label="已保存的关键词"></ul>
-          </section>
-          <form id="library-filter" class="filter-panel" aria-label="作品库筛选">
-            <div class="filter-row">
-              <label>来源<select name="source"><option value="external">外部发现</option><option value="internal">内部矩阵</option><option value="all" selected>全部</option></select></label>
-              <label>排序<select name="sort"><option value="id">默认采集ID</option><option value="digg_desc">点赞由高到低</option><option value="engagement_desc">综合互动热度</option><option value="published_desc">最新发布时间</option></select></label>
-              <div class="filter-actions"><button type="submit" class="button">查询</button><button id="library-clear" class="button" type="button">重置</button></div>
-            </div>
-            <details class="filter-more">
-              <summary><span>更多筛选</span><span class="helper">文案、账号、链接、采集时间</span><span class="filter-count" id="filter-count" hidden></span><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
-              <div class="filter-grid">
-                <label>作品名（模糊）<input name="caption" placeholder="按文案关键词模糊搜索"></label>
-                <label>关键词<select name="keyword"><option value="">全部</option></select></label>
-                <label>发布账号<input name="account" placeholder="抖音号 / 昵称"></label>
-                <label>作品链接 / ID<input name="url" placeholder="完整链接或作品 ID"></label>
-                <label>首次采集开始<input type="date" name="since"></label>
-                <label>首次采集截止<input type="date" name="until"></label>
-              </div>
-            </details>
-          </form>
-          <div class="card table-card">
-            <div class="table-toolbar"><span id="library-summary">正在读取…</span><span class="helper">搜索词发现的基础数据，仅供查阅与导出</span></div>
-            <div class="table-wrap"><table class="table-fixed works-table"><thead><tr><th>作品</th><th class="col-author">发布账号</th><th class="col-tags">命中关键词</th><th class="col-metrics num">赞 / 评 / 分享 / 收藏</th><th class="col-actions">操作</th></tr></thead><tbody id="library-rows"></tbody></table></div>
-            <div class="pagination" id="library-pagination"></div>
-          </div>
+          <div id="explore-panel" aria-label="采集助手在线探索"></div>
         </section>
 
         <section id="view-reports" class="view" hidden aria-labelledby="reports-title" data-od-id="reports">
@@ -357,33 +309,9 @@
           <div class="page-heading">
             <div>
               <p class="eyebrow"><span class="zh">创作</span><span class="en">Create</span></p>
-              <h1 id="soyoung-title">新氧医美百科词库</h1>
-              <p class="lead">对接 <a href="https://www.soyoung.com/itemk" target="_blank" rel="noopener noreferrer">soyoung.com/itemk</a> 医美项目与产品图谱，一键裂变抖音搜索词并抓取热门作品。</p>
+              <h1 id="soyoung-title">医美百科词库</h1>
             </div>
             <div class="page-actions"><button id="soyoung-seed-only" class="button" type="button">所选裂变词入库</button><button id="soyoung-seed-search" class="button primary" type="button">入库并立即搜索抖音<svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></button></div>
-          </div>
-          <div class="matrix-columns">
-            <form id="soyoung-parse-form" class="card">
-              <div class="card-heading"><h2>解析新氧词条 / 补充自定义项目</h2><span class="step-index">01</span></div>
-              <label>新氧词条页面 URL（可选）<input name="url" type="url" placeholder="https://www.soyoung.com/itemk"></label>
-              <label>或直接粘贴页面项目/产品介绍文本<textarea name="text" rows="4" placeholder="若网页触发登录或验证限制，可直接复制新氧百科词条正文粘贴到这里解析"></textarea></label>
-              <div class="filter-grid">
-                <label>类型<select name="kind"><option value="project">医美项目</option><option value="product">医美产品</option></select></label>
-                <label>医美类目<select name="category"><option value="光电抗衰">光电抗衰</option><option value="美肤祛斑">美肤祛斑</option><option value="注射再生">注射再生</option><option value="玻尿酸填充">玻尿酸填充</option><option value="除皱瘦脸">除皱瘦脸</option><option value="水光维养">水光维养</option><option value="眼鼻轮廓">眼鼻轮廓</option><option value="美体塑形">美体塑形</option></select></label>
-              </div>
-              <button type="submit" class="button">解析并加入词库</button>
-            </form>
-            <form id="redfox-search-form" class="card">
-              <div class="card-heading"><h2>免登录热门兜底通道（RedFox 可选）</h2><span class="step-index">02</span></div>
-              <p class="helper">本机未开 DouyinDataReview 时，可凭已配置的 RedFox Key 按关键词或日/周飙升榜抓取热门作品入库（不含评论，计费接口须勾选确认）。</p>
-              <label>搜索词（热榜模式可留空）<input name="keyword" placeholder="例如：第五代热玛吉、面部馒化修复"></label>
-              <div class="filter-grid">
-                <label>模式<select name="mode"><option value="search">关键词搜热门</option><option value="daily_hot">每日点赞热榜</option><option value="weekly_rise">七日飙升榜</option></select></label>
-                <label>排序<select name="sortType"><option value="4">最热</option><option value="0">综合</option><option value="2">最新</option></select></label>
-              </div>
-              <label class="check-label"><input type="checkbox" name="confirmMetered">确认计费调用</label>
-              <button type="submit" class="button">通过 RedFox 抓取热门作品</button>
-            </form>
           </div>
           <form id="soyoung-filter" class="filter-panel" aria-label="筛选词库">
             <label>类型<select name="kind"><option value="all">全部</option><option value="project">医美项目</option><option value="product">医美产品</option></select></label>
@@ -392,8 +320,47 @@
             <button type="submit" class="button">筛选词库</button>
           </form>
           <div class="card table-card">
-            <div class="table-toolbar"><span id="soyoung-summary">正在读取医美词库…</span><label class="check-label"><input type="checkbox" id="soyoung-select-all">全选当前列表</label></div>
+            <div class="table-toolbar"><span class="helper">每批最多入库 50 个搜索词，可立即搜索其中 10 个。</span></div>
+            <div class="table-toolbar"><span id="soyoung-summary">正在读取医美词库…</span><label class="check-label"><input type="checkbox" id="soyoung-select-all">全选本页</label></div>
             <div class="table-wrap"><table class="table-fixed soyoung-table"><thead><tr><th class="col-check">选择</th><th>项目 / 产品</th><th class="col-category">类目与品牌</th><th class="col-pain">核心痛点</th><th class="col-fission">裂变搜索词</th><th class="col-actions">操作</th></tr></thead><tbody id="soyoung-rows"></tbody></table></div>
+            <div class="pagination" id="soyoung-pagination" aria-label="词库分页"></div>
+          </div>
+        </section>
+
+        <section id="view-materials" class="view" hidden aria-labelledby="materials-title">
+          <div class="page-heading"><div><p class="eyebrow"><span class="zh">创作</span><span class="en">Create</span></p><h1 id="materials-title">素材库</h1></div>
+            <button id="material-add" class="button primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>下载素材</button>
+          </div>
+          <form id="material-filters" class="creative-filters" role="search">
+            <label class="creative-search">搜索素材<input type="search" name="q" placeholder="搜索标题、文件名或作品 ID"></label>
+            <label>素材类型<select name="kind"><option value="all">全部类型</option><option value="video">视频</option><option value="image">图片</option><option value="audio">音频</option><option value="archive">压缩包</option><option value="other">其他</option></select></label>
+            <label>下载状态<select name="status"><option value="all">全部状态</option><option value="completed">已完成</option><option value="running">下载中</option><option value="queued">排队中</option><option value="failed">失败</option></select></label>
+            <button type="submit">筛选</button>
+          </form>
+          <div class="creative-toolbar"><h2>下载历史 <span class="creative-count" id="material-count"></span></h2>
+            <div class="creative-switch" role="group" aria-label="素材视图"><button type="button" data-material-layout="grid" aria-pressed="true">网格</button><button type="button" data-material-layout="list" aria-pressed="false">列表</button></div>
+          </div>
+          <div id="material-items" class="material-collection" aria-label="素材列表"></div>
+          <div id="material-pager" class="pagination"></div>
+        </section>
+
+        <section id="view-breakdowns" class="view" hidden aria-labelledby="breakdowns-title">
+          <div class="page-heading"><div><p class="eyebrow"><span class="zh">创作</span><span class="en">Create</span></p><h1 id="breakdowns-title">爆款拆解</h1></div></div>
+          <form id="breakdown-form" class="breakdown-entry">
+            <div class="breakdown-entry-head"><label id="breakdown-source-label" for="breakdown-url">抖音作品链接</label><span id="breakdown-material-label" hidden>已选视频素材</span><a href="#materials">从素材库选择</a></div>
+            <div class="breakdown-source-row">
+              <div id="breakdown-link-entry"><input id="breakdown-url" name="url" required maxlength="4096" placeholder="粘贴抖音作品链接或分享文字"></div>
+              <div id="breakdown-material-entry" class="creative-source" hidden><strong id="breakdown-material-name"></strong><button type="button" id="breakdown-use-link">改用链接</button></div>
+              <button class="button primary" type="submit">开始拆解</button>
+            </div>
+            <label class="check-label breakdown-vision"><input type="checkbox" name="useVision"><span>使用视觉模型解读抽帧<small>将关键帧发送至管理设置中配置的模型服务。</small></span></label>
+          </form>
+          <div class="breakdown-workspace">
+            <div class="breakdown-results-head"><h2>拆解结果</h2><details id="breakdown-history-panel" class="breakdown-history">
+              <summary>历史拆解 <span id="breakdown-history-count"></span></summary>
+              <div id="breakdown-history" aria-label="选择历史拆解"></div>
+            </details></div>
+            <div id="breakdown-inspector" class="breakdown-inspector"><p class="creative-placeholder">粘贴作品链接开始拆解，也可以从素材库选择已下载的视频。</p></div>
           </div>
         </section>
 
@@ -480,6 +447,19 @@
   </div>
 </div>
 
+<dialog id="material-download-dialog" aria-labelledby="material-download-title">
+  <div class="dialog-heading"><h2 id="material-download-title">下载素材</h2><button id="material-download-close" type="button" aria-label="关闭下载窗口">关闭</button></div>
+  <form id="material-download-form" class="stack"><label>抖音作品链接或 ID<input name="target" required maxlength="4096" placeholder="粘贴链接、分享文字或作品 ID"></label><p id="material-download-error" class="inline-alert" role="alert" hidden></p><div class="card-actions"><button type="submit" class="button primary">开始下载</button></div></form>
+</dialog>
+<dialog id="material-detail-dialog" class="material-dialog" aria-labelledby="material-detail-title">
+  <div class="dialog-heading"><h2 id="material-detail-title">素材预览</h2><button id="material-detail-close" type="button" aria-label="关闭素材预览">关闭</button></div><div id="material-detail"></div>
+</dialog>
+<dialog id="douyin-session-dialog" aria-labelledby="douyin-session-title">
+  <div class="dialog-heading"><h2 id="douyin-session-title">抖音账号</h2><button id="douyin-session-close" type="button" class="icon-button" aria-label="关闭账号窗口"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <strong id="douyin-session-status" role="status">正在读取登录状态…</strong>
+  <p id="douyin-session-message" class="helper" aria-live="polite"></p>
+  <div class="card-actions"><button id="douyin-session-action" type="button" disabled>登录抖音</button><button id="douyin-session-manage" type="button">打开采集助手账号管理</button><button id="douyin-session-refresh" type="button">刷新状态</button></div>
+</dialog>
 <dialog id="writeback-dialog" aria-labelledby="writeback-title">
   <div class="dialog-heading"><h2 id="writeback-title">回传多维表格</h2><button id="writeback-close" class="icon-button" type="button" aria-label="关闭回传"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div id="writeback-error" class="inline-alert" role="alert" hidden></div>
@@ -492,6 +472,21 @@
   <p id="job-confirm-description"></p>
   <p id="job-confirm-error" class="inline-alert" role="alert" hidden></p>
   <div class="dialog-actions"><button id="job-confirm-cancel" class="button" autofocus>取消</button><button id="job-confirm-ok" class="button danger">确认</button></div>
+</dialog>
+<dialog id="clone-plan-dialog" class="clone-dialog" aria-labelledby="clone-plan-title">
+  <div class="dialog-heading"><h2 id="clone-plan-title">克隆此视频</h2><button id="clone-plan-close" class="icon-button" type="button" aria-label="关闭克隆面板"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <form id="clone-plan-form" class="stack">
+    <label>IP 人设<select name="persona"></select></label>
+    <label>医美项目<select name="soyoungSlug"></select></label>
+    <label>开场覆盖（可选）<textarea name="opening" rows="2" maxlength="500" placeholder="留空则用方案自带开场；只写你要替换的开场句，不要搬运原片台词"></textarea></label>
+    <p id="clone-plan-error" class="inline-alert" role="alert" hidden></p>
+    <div class="card-actions"><button type="submit" class="button primary">生成克隆分镜方案</button></div>
+  </form>
+  <div id="clone-plan-result"></div>
+</dialog>
+<dialog id="work-analysis-dialog" aria-labelledby="work-analysis-title">
+  <div class="dialog-heading"><h2 id="work-analysis-title">作品分析</h2><button id="work-analysis-close" class="icon-button" type="button" aria-label="关闭作品分析"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div id="work-analysis-body"></div>
 </dialog>
 <dialog id="detail-dialog">
   <div class="dialog-heading"><h2 id="detail-title">详情</h2><button id="detail-close" class="icon-button" type="button" aria-label="关闭详情"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>

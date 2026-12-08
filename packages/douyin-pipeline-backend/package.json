@@ -1,6 +1,6 @@
 {
   "name": "douyin-pipeline",
-  "version": "0.5.0",
+  "version": "0.8.2",
   "private": true,
   "type": "module",
   "description": "抖音采集与内容复盘：Excel/飞书导入、作品博主评论列表、按ID回传与固定快照",
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/main.mjs",
-    "test": "node --test test/*.test.mjs ../dsh-douyin-pipeline/test/*.test.mjs"
+    "test": "node --test test/*.test.mjs dsh-douyin-pipeline/test/*.test.mjs"
   },
   "files": [
     "src",

@@ -47,7 +47,7 @@ function fakeDdr() {
       response.end(JSON.stringify(body));
     };
     try {
-      if (request.url === '/v1/health') return send(200, { ok: true, fixture: true });
+      if (request.url === '/v1/health') return send(200, { ok: true, version: 1 });
       if (request.url === '/v1/pairing-code') return send(200, { code: 'integration-challenge' });
       let text = '';
       for await (const chunk of request) text += chunk;

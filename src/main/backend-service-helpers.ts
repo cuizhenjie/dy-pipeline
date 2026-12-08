@@ -27,7 +27,7 @@ export function resolveDdrEnv(ddr: DdrSettings): DdrEnvResult {
   const result: DdrEnvResult = { env: {} }
   if (command) {
     if (SHELL_META.test(command)) {
-      result.error = 'ddr.command 现在只接受可执行文件路径（不允许空格或 shell 元字符）；如需带参数请改用 ddr.home 指向含 collector/server.mjs 的 DDR 目录'
+      result.error = 'ddr.command 现在只接受可执行文件路径（不允许空格或 shell 元字符）；如需带参数请改用 ddr.home 指向含 collector/server.mjs 的采集助手源码目录'
       return result
     }
     result.env.PIPELINE_DDR_COMMAND = command

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { materialAvailable } from './materialLibrary.mjs';
 
 // Additive migrations preserve the existing database; runtime data is never part of the package.
 export function openDb(dataDir) {
@@ -57,6 +58,14 @@ export function openDb(dataDir) {
       download_id TEXT PRIMARY KEY, work_id TEXT, source_url TEXT NOT NULL, channel TEXT NOT NULL,
       status TEXT NOT NULL, file_path TEXT, file_name TEXT, mime_type TEXT, bytes INTEGER,
       sha256 TEXT, transcript TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS collector_download_files (
+      owner TEXT NOT NULL, job_id TEXT NOT NULL, file_index INTEGER NOT NULL,
+      download_id TEXT NOT NULL UNIQUE REFERENCES media_downloads(download_id) ON DELETE CASCADE,
+      PRIMARY KEY(owner,job_id,file_index));
+    CREATE TABLE IF NOT EXISTS video_breakdowns (
+      id TEXT PRIMARY KEY, work_id TEXT, download_id TEXT, source_url TEXT NOT NULL,
+      title TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, error TEXT, report TEXT, clone TEXT);
+    CREATE INDEX IF NOT EXISTS idx_video_breakdowns_date ON video_breakdowns(created_at, id);
     CREATE TABLE IF NOT EXISTS ai_blueprints (
       blueprint_id TEXT PRIMARY KEY, kind TEXT NOT NULL, work_id TEXT, soyoung_slug TEXT,
       title TEXT NOT NULL, payload TEXT NOT NULL, compliance_status TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -90,12 +99,16 @@ export function openDb(dataDir) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
     }
   }
+  column('video_breakdowns', 'frame_count', 'INTEGER');
+  column('video_breakdowns', 'use_vision', 'INTEGER NOT NULL DEFAULT 0');
   column('works', 'cover_url', 'TEXT');
   column('works', 'play_url', 'TEXT');
   column('works', 'music_title', 'TEXT');
   column('works', 'topics', 'TEXT');
   column('collect_jobs', 'params', 'TEXT');
   column('collect_jobs', 'checkpoint', 'TEXT');
+  column('collect_jobs', 'retry_of', 'TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_job_retry ON collect_jobs(retry_of) WHERE retry_of IS NOT NULL');
   column('comments', 'platform_cid', 'TEXT');
   column('comments', 'last_collected_at', 'TEXT');
   column('comments', 'reply_to_comment_id', 'TEXT');
@@ -129,6 +142,18 @@ export function openDb(dataDir) {
     if (!row) return null;
     return { ...row, tags: parse(row.tags, []) };
   }
+  function catalogFilter({ kind, category, q }) {
+    const sql = [], values = [];
+    if (kind && kind !== 'all') { sql.push('kind=?'); values.push(kind); }
+    if (category && category !== 'all') { sql.push('category=?'); values.push(category); }
+    if (q) {
+      const like = `%${q}%`;
+      sql.push('(name LIKE ? OR aliases LIKE ? OR brands LIKE ? OR pain_points LIKE ? OR search_keywords LIKE ? OR summary LIKE ?)');
+      values.push(like, like, like, like, like, like);
+    }
+    const clause = sql.length ? `WHERE ${sql.join(' AND ')}` : '';
+    return { clause, values };
+  }
   function decorate(row) {
     if (!row) return null;
     return { ...row,
@@ -137,6 +162,29 @@ export function openDb(dataDir) {
       incomplete_flags: parse(row.incomplete_flags, ['legacy_coverage_unknown']),
       topics_list: parse(row.topics, []),
     };
+  }
+  // 作品行附上「是否已归入素材库」：一次批量查询取每个作品的最新下载记录，避免逐行 stat。
+  function attachDownloads(rows) {
+    const ids = rows.map(row => row?.aweme_id).filter(Boolean);
+    if (!ids.length) return rows;
+    const byWork = new Map();
+    const availability = new Map();
+    // SQLite 的绑定变量数有上限，作品列表可能一次传很多 ID，分批查询避免超限。
+    for (let start = 0; start < ids.length; start += 400) {
+      const chunk = ids.slice(start, start + 400);
+      const placeholders = chunk.map(() => '?').join(',');
+      const latest = db.prepare(`SELECT work_id, download_id, status, file_path, file_name, error, created_at FROM media_downloads WHERE work_id IN (${placeholders}) ORDER BY created_at DESC, rowid DESC`).all(...chunk);
+      for (const row of latest) {
+        if (!byWork.has(row.work_id)) byWork.set(row.work_id, row);
+        // 每条下载记录只查一次本地文件：文件被删掉后作品行不能还显示「已归入素材库」。
+        if (!availability.has(row.download_id)) availability.set(row.download_id, materialAvailable(row));
+      }
+    }
+    return rows.map(row => {
+      const hit = byWork.get(row?.aweme_id);
+      if (!hit) return row;
+      return { ...row, download: { download_id: hit.download_id, status: hit.status, file_name: hit.file_name, file_path: hit.file_path, error: hit.error, created_at: hit.created_at, available: availability.get(hit.download_id) === true } };
+    });
   }
   const selection = `SELECT w.*, a.douyin_id, c.status AS collection_status, c.flags AS incomplete_flags,
     c.job_id AS collection_job_id, c.captured_at AS coverage_at FROM works w
@@ -174,7 +222,14 @@ export function openDb(dataDir) {
   const api = {
     db, now, transaction,
     close: () => db.close(),
+    isDouyinSignedOut() { return Boolean(db.prepare("SELECT 1 FROM collection_control WHERE key='douyin_signed_out'").get()); },
+    setDouyinSignedOut(value) {
+      if (value) db.prepare("INSERT OR REPLACE INTO collection_control (key,value) VALUES ('douyin_signed_out','1')").run();
+      else db.prepare("DELETE FROM collection_control WHERE key='douyin_signed_out'").run();
+    },
     getCollectionPause() { return db.prepare("SELECT value FROM collection_control WHERE key='pause'").get()?.value ?? null; },
+    retryFor(id) { return db.prepare('SELECT job_id AS jobId FROM collect_jobs WHERE retry_of=?').get(id); },
+    markRetry(replacement, original) { db.prepare('UPDATE collect_jobs SET retry_of=? WHERE job_id=?').run(original, replacement); },
     setCollectionPause(reason) {
       if (reason == null) db.prepare("DELETE FROM collection_control WHERE key='pause'").run();
       else db.prepare("INSERT INTO collection_control VALUES ('pause',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(reason));
@@ -289,6 +344,7 @@ export function openDb(dataDir) {
             (status IN ('pending','running','queued') OR (?='terminated' AND status IN ('paused','blocked','interrupted')))` ).run(status, now(), id, status);
         }
         db.prepare(`UPDATE media_downloads SET status='failed',error='process_interrupted',updated_at=? WHERE status IN ('queued','running')`).run(now());
+        db.prepare("UPDATE video_breakdowns SET status='failed',error='拆解因服务重启而中断，请重新提交。' WHERE status IN ('queued','downloading','analyzing')").run();
         return items.length;
       });
     },
@@ -315,7 +371,11 @@ export function openDb(dataDir) {
       });
     },
     listJobs(limit = 50) { return db.prepare('SELECT * FROM collect_jobs ORDER BY started_at DESC,job_id LIMIT ?').all(limit); },
-    getWork(id) { return decorate(db.prepare(selection + ' WHERE w.aweme_id=?').get(String(id))); },
+    getWork(id) { return attachDownloads([decorate(db.prepare(selection + ' WHERE w.aweme_id=?').get(String(id)))])[0]; },
+    latestDownloadByWork(workId) {
+      if (!workId) return null;
+      return db.prepare('SELECT download_id,work_id,status,file_path,file_name,mime_type,bytes,error,created_at,updated_at FROM media_downloads WHERE work_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1').get(String(workId)) || null;
+    },
     listWorks(f = {}) {
       const q = where(f);
       const orderBy = {
@@ -324,7 +384,7 @@ export function openDb(dataDir) {
         engagement_desc: '(COALESCE(w.digg_count, 0) + COALESCE(w.comment_count, 0) * 2 + COALESCE(w.collect_count, 0) * 2 + COALESCE(w.share_count, 0) * 3) DESC, w.aweme_id',
         published_desc: "COALESCE(w.published_at, '') DESC, w.aweme_id",
       }[f.sort || 'id'] ?? 'w.aweme_id';
-      return db.prepare(selection + q.sql + ` ORDER BY ${orderBy} LIMIT ? OFFSET ?`).all(...q.values, f.limit ?? 500, f.offset ?? 0).map(decorate);
+      return attachDownloads(db.prepare(selection + q.sql + ` ORDER BY ${orderBy} LIMIT ? OFFSET ?`).all(...q.values, f.limit ?? 500, f.offset ?? 0).map(decorate));
     },
     countWorks(f = {}) { const q = where(f); return db.prepare('SELECT count(*) AS n FROM works w LEFT JOIN accounts a ON a.sec_uid=w.author_sec_uid' + q.sql).get(...q.values).n; },
     listComments(id) { return db.prepare('SELECT * FROM comments WHERE work_id=? ORDER BY first_collected_at,cid').all(String(id)); },
@@ -424,18 +484,14 @@ export function openDb(dataDir) {
         search_keywords: parse(row.search_keywords, []),
       } : null;
     },
-    listSoyoungItems({ kind, category, q, limit = 100 } = {}) {
-      const sql = [], values = [];
-      if (kind && kind !== 'all') { sql.push('kind=?'); values.push(kind); }
-      if (category && category !== 'all') { sql.push('category=?'); values.push(category); }
-      if (q) {
-        const like = `%${q}%`;
-        sql.push('(name LIKE ? OR aliases LIKE ? OR brands LIKE ? OR pain_points LIKE ? OR search_keywords LIKE ? OR summary LIKE ?)');
-        values.push(like, like, like, like, like, like);
-      }
-      const clause = sql.length ? `WHERE ${sql.join(' AND ')}` : '';
-      return db.prepare(`SELECT * FROM soyoung_items ${clause} ORDER BY CASE origin WHEN 'soyoung_web' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, category, name LIMIT ?`)
-        .all(...values, limit).map(row => ({
+    countSoyoungItems(filters = {}) {
+      const { clause, values } = catalogFilter(filters);
+      return db.prepare(`SELECT COUNT(*) AS total FROM soyoung_items ${clause}`).get(...values).total;
+    },
+    listSoyoungItems({ limit = 100, offset = 0, ...filters } = {}) {
+      const { clause, values } = catalogFilter(filters);
+      return db.prepare(`SELECT * FROM soyoung_items ${clause} ORDER BY CASE origin WHEN 'soyoung_web' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, category, name, slug LIMIT ? OFFSET ?`)
+        .all(...values, limit, offset).map(row => ({
           ...row,
           aliases: parse(row.aliases, []),
           brands: parse(row.brands, []),
@@ -464,6 +520,14 @@ export function openDb(dataDir) {
       return api.getDownload(id);
     },
     getDownload(id) { return db.prepare('SELECT * FROM media_downloads WHERE download_id=?').get(String(id)) ?? null; },
+    collectorDownloadFiles(owner, jobId) {
+      return db.prepare(`SELECT f.file_index,d.* FROM collector_download_files f JOIN media_downloads d USING(download_id)
+        WHERE f.owner=? AND f.job_id=? ORDER BY f.file_index`).all(owner, jobId);
+    },
+    linkCollectorDownload(owner, jobId, index, downloadId) {
+      db.prepare('INSERT INTO collector_download_files(owner,job_id,file_index,download_id) VALUES (?,?,?,?)')
+        .run(owner, jobId, index, downloadId);
+    },
     listDownloads({ workId, limit = 50 } = {}) {
       if (workId) return db.prepare('SELECT * FROM media_downloads WHERE work_id=? ORDER BY created_at DESC LIMIT ?').all(String(workId), limit);
       return db.prepare('SELECT * FROM media_downloads ORDER BY created_at DESC LIMIT ?').all(limit);
@@ -582,5 +646,6 @@ export function openDb(dataDir) {
       return { deleted: true, asset_id: String(id) };
     },
   };
+  api.prepare = (...args) => db.prepare(...args);
   return api;
 }

@@ -1,17 +1,25 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { pipeline as streamPipeline } from 'node:stream/promises';
+import { materialPage, downloadFile, serveFile } from './materialLibrary.mjs';
+import { BreakdownJobs } from './breakdownJobs.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { allWorks, createReport, deleteReport, getReport, listReports } from './reports.mjs';
 import { ImportService } from './importService.mjs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { ExploreWorkspaceBridge } from './exploreWorkspace.mjs';
+import { DouyinSession } from './douyinSession.mjs';
 import { BitableExchange } from './bitableExchange.mjs';
 import { SoyoungService } from './soyoungService.mjs';
-import { RedfoxClient } from './redfoxClient.mjs';
 import { DownloadService } from './downloadService.mjs';
 import { MedAiStudio } from './medAiStudio.mjs';
+import { RedfoxClient } from './redfoxClient.mjs';
 import { AssetLibrary } from './assetLibrary.mjs';
+import { createWorkbenchSettings } from './workbenchSettings.mjs';
+import { buildAnalysis, comparisonPayload } from './workAnalysisService.mjs';
+import { generateAnalysisComparison } from './studioLlm.mjs';
 
 // 版本号取自项目 package.json，避免硬编码后忘改；读取失败按未知处理。
 const pipelineVersion = (() => {
@@ -113,20 +121,32 @@ async function readJson(req, maxBytes=256*1024) {
     throw fail('JSON格式错误');
   }
 }
-export function startServer({ config, db, runner, bitableSync, bitableExchange, importService, soyoungService, redfoxClient, downloadService, medAiStudio, pay = null, log = console, buildId = null, startedAt = new Date().toISOString(), getSupervisor = null }) {
+export function startServer({ config, db, runner, bitableSync, bitableExchange, importService, soyoungService, redfoxClient, downloadService, medAiStudio, breakdownAnalyzer, settings = createWorkbenchSettings(config), pay = null, log = console, buildId = null, startedAt = new Date().toISOString(), getSupervisor = null }) {
   const exchange=bitableExchange??new BitableExchange({config,db});
+  const account = new DouyinSession({ runner, db, sourceHome: () => getSupervisor?.()?.launch?.reason === 'auto' ? getSupervisor().launch.cwd : config.collector?.ddrHome || process.env.PIPELINE_DDR_HOME });
+  const explore = new ExploreWorkspaceBridge({ collector: runner.collector, session: account, config });
   const imports=importService??new ImportService({db,runner,bitable:exchange});
   const soyoung=soyoungService??new SoyoungService({db,runner,bitableSync});
   if(!soyoungService) soyoung.seedDefaults();
   const redfox=redfoxClient??new RedfoxClient({config,db});
   const downloads=downloadService??new DownloadService({db,config,collector:runner?.collector,redfox});
-  const studio=medAiStudio??new MedAiStudio({db,soyoungService:soyoung});
+  const breakdowns = new BreakdownJobs({ db, config, downloads, analyze: breakdownAnalyzer, readSession: () => account.status() });
+  const studio=medAiStudio??new MedAiStudio({db,soyoungService:soyoung,config});
   const library=new AssetLibrary({db});
   // supervisor 在 main.mjs 里晚于 server 创建，用 late-bound getter 取当前状态。
   const supervisorStatus = () => {
     const supervisor = getSupervisor?.();
+    if (supervisor?.baseUrl && runner.collector?.selectedUrl && supervisor.baseUrl !== runner.collector.selectedUrl) {
+      return { mode: 'external', restarts: 0, lastError: null, hint: null };
+    }
     return supervisor?.status() ?? null;
   };
+  let activeFileStreams = 0;
+  async function transfer(request, response, file) {
+    activeFileStreams++;
+    try { await serveFile(request, response, file); }
+    finally { activeFileStreams--; }
+  }
   const server = createServer(async (request, response) => {
     const send = (status, body, headers = {}) => {
       response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
@@ -147,18 +167,43 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
       const url = new URL(request.url, `http://${host}`), pathname = url.pathname, method = request.method;
       const params = Object.fromEntries(url.searchParams);
       const csv = (rows, columns, filename) => send(200, toCsv(rows, columns), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });
+      const exploreMedia = pathname.match(/^\/explore\/v1\/downloads\/([a-f0-9-]{36})\/(file|stream)$/);
+      if ((exploreMedia && method === 'GET') || (method === 'POST' && pathname === '/explore/request')) {
+        const controller = new AbortController();
+        response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+        if (!exploreMedia) return send(200, await explore.request(await readJson(request, 65536), controller.signal));
+        const media = await explore.media(exploreMedia[1], exploreMedia[2], url.searchParams, { range: request.headers.range, signal: controller.signal });
+        if (!media.ok) { await media.body?.cancel(); throw fail('媒体文件无法读取。', media.status, 'explore_media_failed'); }
+        const type = media.headers.get('content-type') || '';
+        response.writeHead(media.status, {
+          'Content-Type': /^(?:video|audio|image)\/[a-z0-9.+-]+(?:;|$)/i.test(type) || type === 'application/zip' ? type : 'application/octet-stream',
+          'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'",
+          ...Object.fromEntries(['content-length','content-range','accept-ranges','content-disposition'].filter(key => media.headers.has(key)).map(key => [key, media.headers.get(key)])),
+        });
+        if (media.body) await pipeline(Readable.fromWeb(media.body), response); else response.end();
+        return;
+      }
+      if (method === 'GET' && pathname === '/douyin/session') return send(200, await account.status());
+      if (method === 'POST' && ['/douyin/session/login', '/douyin/session/logout', '/douyin/session/open'].includes(pathname)) {
+        keys(await readJson(request), []);
+        if (pathname.endsWith('/open')) return send(200, await account.open());
+        if (pathname.endsWith('/logout')) explore.reset({ release: true });
+        return send(200, pathname.endsWith('/login') ? await account.login() : account.logout());
+      }
       if (method === 'GET' && pathname === '/pay/status') return send(200, pay?.status?.() ?? { enabled: false });
+      if (method === 'GET' && pathname === '/settings') return send(200, settings.read());
+      if (method === 'PATCH' && pathname === '/settings') return send(200, settings.update(await readJson(request, 16_384)));
       if (method === 'GET' && pathname === '/health') {
         let collector = 'unreachable';
         try { await runner.collector.health(); collector = 'ok'; } catch { /* Explicit offline state. */ }
         // supervisor 缺席（测试/--once/托管被关闭）时给出 disabled 形状，字段保持稳定。
-        const collectorDetail = supervisorStatus() ?? { mode: 'disabled', healthy: collector === 'ok', restarts: 0, lastError: null, hint: null };
-        return send(200, { ok: true, collector, collectorDetail, apiVersion: 2,
+        const collectorDetail = { ...(supervisorStatus() ?? { mode: 'disabled', restarts: 0, lastError: null, hint: null }), healthy: collector === 'ok' };
+        return send(200, { ok: true, collector, collectorDetail, apiVersion: 5,
           startedAt, buildId,
           bitable: bitableSync?.enabled() ? bitableSync.tables ? 'ok' : 'pending' : 'disabled',
           keywordMode: bitableSync?.enabled() ? 'bitable' : 'local', keywords: db.listEnabledKeywords().length,
           pipelineVersion, collection: runner.status?.() ?? { paused: false },
-          redfox: redfox.status(), soyoungItems: db.listSoyoungItems({ limit: 1000 }).length });
+          soyoungItems: db.countSoyoungItems() });
       }
       if(method==='GET'&&pathname==='/integrations/bitable/status') return send(200,exchange.status());
       if(method==='POST'&&pathname==='/bitable/schema') {
@@ -238,7 +283,23 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
       if (method === 'GET' && pathname === '/jobs') return send(200, { jobs: db.listJobs(integer(params.limit, 50, 1, 1000)) });
       if (method === 'POST' && pathname === '/jobs/resume') {
         const body = await readJson(request); keys(body, []);
+        if (runner.status().reason === 'collector_unavailable') await runner.collector.health();
         return send(200, { ok: true, ...runner.resume() });
+      }
+      const retry = pathname.match(/^\/jobs\/([0-9a-f-]{36})\/retry$/);
+      if (method === 'POST' && retry) {
+        keys(await readJson(request), []);
+        const failedJob = db.getJob(retry[1]);
+        if (!failedJob) throw fail('任务不存在', 404, 'job_not_found');
+        if (failedJob.status !== 'failed' || !failedJob.params) throw fail('该任务无法重试', 409, 'retry_unavailable');
+        if (db.isDouyinSignedOut()) throw fail('工作台已退出抖音，请先登录。', 409, 'douyin_signed_out');
+        const replacement = db.retryFor(failedJob.job_id);
+        if (replacement) return send(200, { ...replacement, existing: true });
+        if (failedJob.type !== 'refresh' && pay?.enabled) {
+          const gate = await pay.submissionGate();
+          if (gate) return send(gate.status, gate.body);
+        }
+        return send(202, runner.retry(failedJob));
       }
       const control = pathname.match(/^\/jobs\/([0-9a-f-]{36})\/(pause|resume|terminate)$/);
       if (method === 'POST' && control) {
@@ -336,7 +397,9 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         if (!['all', 'project', 'product'].includes(kind)) throw fail('kind 仅支持 all/project/product');
         const category = params.category || 'all';
         const q = params.q ? string(params.q, 'q', 200) : '';
-        return send(200, { items: soyoung.list({ kind, category, q, limit }) });
+        const offset = integer(params.offset, 0, 0, 100000000);
+        const filters = { kind, category, q };
+        return send(200, { items: soyoung.list({ ...filters, limit, offset }), total: db.countSoyoungItems(filters) });
       }
       if (method === 'POST' && pathname === '/soyoung/parse') {
         const body = await readJson(request); keys(body, ['url', 'text', 'kind', 'category']);
@@ -347,32 +410,80 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         const body = await readJson(request); keys(body, ['slugs', 'customWords', 'autoSearch']);
         return send(200, soyoung.seedKeywords(body));
       }
-      if (method === 'POST' && pathname === '/redfox/search') {
-        const body = await readJson(request); keys(body, ['keyword', 'mode', 'sortType', 'offset', 'confirmMetered']);
-        if (body.confirmMetered !== true) throw fail('RedFox 为外部计费通道，需传入 confirmMetered: true 确认执行', 400, 'confirm_required');
-        return send(200, await redfox.searchHotWorks(body));
-      }
       if (method === 'GET' && pathname === '/downloads') {
         const limit = integer(params.limit, 50, 1, 200);
         if (params.workId && !/^\d{5,30}$/.test(params.workId)) throw fail('workId 格式无效');
         return send(200, { downloads: downloads.list({ workId: params.workId || null, limit }) });
       }
       if (method === 'POST' && pathname === '/downloads') {
-        const body = await readJson(request); keys(body, ['workId', 'url', 'channel']);
+        const body = await readJson(request);
+        if (Object.hasOwn(body, 'collectorJobId')) {
+          keys(body, ['collectorJobId']);
+          if (typeof body.collectorJobId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.collectorJobId)) {
+            throw fail('采集助手下载任务 ID 格式无效', 400, 'invalid_collector_job');
+          }
+          const source = await explore.provideDownload(body.collectorJobId);
+          const files = downloads.archiveCollectorJob(body.collectorJobId, source);
+          return send(202, { download: files[0], downloads: files });
+        }
+        keys(body, ['workId', 'url']);
         return send(202, { download: await downloads.enqueue(body) });
       }
-      const downloadFile = pathname.match(/^\/downloads\/([0-9a-f-]{36})\/file$/);
-      if (method === 'GET' && downloadFile) {
-        const { row, size, stream } = await downloads.openStream(downloadFile[1]);
-        response.writeHead(200, {
-          'Content-Type': row.mime_type || 'application/octet-stream',
-          'Content-Length': String(size),
-          'Content-Disposition': `attachment; filename="${row.file_name || `${row.download_id}.mp4`}"`,
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-        });
-        await streamPipeline(stream, response);
+      const mediaFile = pathname.match(/^\/downloads\/([0-9a-f-]{36})\/(file|preview)$/);
+      if (['GET', 'HEAD'].includes(method) && mediaFile) {
+        await transfer(request, response, downloadFile(downloads.get(mediaFile[1]), mediaFile[2] === 'preview'));
         return;
+      }
+      if (method === 'GET' && pathname === '/materials') {
+        return send(200, materialPage(db, { ...params, limit: integer(params.limit, 24, 1, 100), offset: integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER) }));
+      }
+      if (method === 'GET' && pathname === '/breakdowns') return send(200, breakdowns.list(integer(params.limit, 30, 1, 100), integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER)));
+      if (method === 'POST' && pathname === '/breakdowns') {
+        const body = await readJson(request, 8192);
+        keys(body, ['url','downloadId','useVision']);
+        return send(202, { breakdown: await breakdowns.submit(body) });
+      }
+      const breakdown = pathname.match(/^\/breakdowns\/([a-f0-9-]{36})(?:\/(clone|clone\.fcpxml|VIDEO\.md|assets\/([A-Za-z0-9_-]+\.jpg)))?$/);
+      if (breakdown) {
+        const [, id, action, frame] = breakdown;
+        if (method === 'GET' && !action) return send(200, { breakdown: breakdowns.get(id) });
+        if (method === 'POST' && action === 'clone') {
+          const body = await readJson(request, 16_384); keys(body, ['title','brief']);
+          for (const [field,max] of [['title',160],['brief',2000]]) {
+            if (body[field] !== undefined && (typeof body[field] !== 'string' || body[field].length > max)) throw fail('克隆标题或改编要求过长或类型无效。');
+          }
+          return send(201, { clone: await breakdowns.clone(id, body) });
+        }
+        if (['GET','HEAD'].includes(method) && frame) {
+          await transfer(request, response, breakdowns.frame(id, frame)); return;
+        }
+        if (['GET','HEAD'].includes(method) && ['VIDEO.md','clone.fcpxml'].includes(action)) {
+          return send(200, breakdowns.export(id, action), {
+            'Content-Type': action === 'VIDEO.md' ? 'text/markdown; charset=utf-8' : 'application/xml; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="' + action + '"',
+          });
+        }
+      }
+      if (method === 'GET' && pathname === '/analysis') {
+        const workId = params.workId || '';
+        const breakdownId = params.breakdownId || '';
+        if (!workId && !breakdownId) throw fail('请指定要分析的作品或拆解记录。', 400);
+        if (workId && !/^\d{5,30}$/.test(workId)) throw fail('作品 ID 格式无效。', 400);
+        if (breakdownId && !/^[a-f0-9-]{36}$/i.test(breakdownId)) throw fail('拆解记录 ID 格式无效。', 400);
+        return send(200, { analysis: await buildAnalysis(db, { workId, breakdownId, dataDir: config.dataDir, signal: request.signal }) });
+      }
+      if (method === 'POST' && pathname === '/analysis/compare') {
+        const body = await readJson(request, 8192);
+        keys(body, ['workId', 'breakdownId']);
+        const workId = body.workId === undefined ? '' : String(body.workId);
+        const breakdownId = body.breakdownId === undefined ? '' : String(body.breakdownId);
+        if (!workId && !breakdownId) throw fail('请指定要分析的作品或拆解记录。', 400);
+        if (workId && !/^\d{5,30}$/.test(workId)) throw fail('作品 ID 格式无效。', 400);
+        if (breakdownId && !/^[a-f0-9-]{36}$/i.test(breakdownId)) throw fail('拆解记录 ID 格式无效。', 400);
+        const llm = config.llm;
+        if (!llm?.enabled) throw fail('请先在管理设置里启用模型服务，再生成对比差异。', 409, 'llm_disabled');
+        const analysis = await buildAnalysis(db, { workId, breakdownId, dataDir: config.dataDir, signal: request.signal });
+        return send(200, { comparison: await generateAnalysisComparison(llm, comparisonPayload(analysis)) });
       }
       const downloadSingle = pathname.match(/^\/downloads\/([0-9a-f-]{36})$/);
       if (downloadSingle) {
@@ -402,15 +513,17 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
       }
       if (method === 'POST' && pathname === '/studio/hook-lab') {
         const body = await readJson(request); keys(body, ['workId', 'customCaption', 'soyoungSlug']);
-        return send(201, { blueprint: studio.createHookLab(body) });
+        return send(201, { blueprint: await studio.createHookLab(body) });
       }
       if (method === 'POST' && pathname === '/studio/topic-radar') {
         const body = await readJson(request); keys(body, ['category', 'soyoungSlugs', 'keyword', 'limit']);
-        return send(201, { blueprint: studio.createTopicRadar(body) });
+        return send(201, { blueprint: await studio.createTopicRadar(body) });
       }
       if (method === 'POST' && pathname === '/studio/clone-plan') {
-        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona', 'assetIds']);
-        return send(201, { blueprint: studio.createClonePlan(body) });
+        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona', 'assetIds', 'sourceHookId', 'openingText']);
+        if (body.sourceHookId !== undefined) body.sourceHookId = string(body.sourceHookId, '来源拆解 ID', 64);
+        if (body.openingText !== undefined) body.openingText = string(body.openingText, '分镜开场', 500);
+        return send(201, { blueprint: await studio.createClonePlan(body) });
       }
       if (method === 'GET' && pathname === '/assets') {
         const limit = integer(params.limit, 50, 1, 200);
@@ -464,10 +577,14 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
       }
       return send(404, { error: 'not_found', message: '管道服务未提供该接口。若管道进程早于当前代码启动，请重启管道服务后重试。' });
     } catch (error) {
+      if (response.headersSent || response.destroyed) { response.destroy(); return; }
       const unique = String(error.message).includes('UNIQUE constraint');
       return send(unique ? 409 : error.status ?? 500, { error: unique ? 'already_exists' : error.code ?? 'internal_error', message: unique ? '关键词已存在（包括已归档记录）' : error.message });
     }
   });
+  server.hasActiveTransfers = () => activeFileStreams > 0;
+  server.stopCreativeWork = () => breakdowns.stop();
+  server.on('close', () => { explore.reset({ release: true }); breakdowns.stop(); void account.close().catch(() => {}); });
   server.listen(config.server.port, '127.0.0.1', () => log.log(`[server] 管道 API: http://127.0.0.1:${server.address().port}`));
   return server;
 }

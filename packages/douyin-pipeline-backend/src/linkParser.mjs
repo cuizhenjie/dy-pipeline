@@ -20,14 +20,28 @@ function extractId(url) {
   return null;
 }
 
+// Identify a pasted share locally, before scheduling a short-link network request.
+export function identifyWorkLink(raw) {
+  const input = typeof raw === 'string' ? raw.trim() : '';
+  if (!input) throw new Error('作品链接不能为空且必须为文字');
+  if (ID.test(input)) return { id: input, url: 'https://www.douyin.com/video/' + input };
+  const match = input.match(/https?:\/\/[^\s<>"']+/u);
+  if (!match) throw new Error('未找到可识别的作品链接或 ID');
+  const url = allowedUrl(match[0].replace(/[，。；！）)、]+$/u, ''));
+  if (!url) throw new Error('仅支持抖音公开作品链接');
+  return { id: extractId(url), url: url.href };
+}
+
 // Every redirect is checked before the next request, including short-link redirects.
-async function resolveLink(entry, fetchImpl, beforeRequest) {
+async function resolveLink(entry, fetchImpl, beforeRequest, parentSignal) {
   let url = entry;
-  const signal = AbortSignal.timeout(15_000);
+  const timeout = AbortSignal.timeout(15_000);
+  const signal = parentSignal ? AbortSignal.any([timeout, parentSignal]) : timeout;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
     const direct = extractId(url);
     if (direct) return direct;
-    beforeRequest?.();
+    await beforeRequest?.();
+    signal.throwIfAborted();
     const response = await fetchImpl(url.href, { redirect: "manual", signal });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
@@ -47,26 +61,19 @@ async function resolveLink(entry, fetchImpl, beforeRequest) {
   throw new Error("链接解析失败");
 }
 
-export async function parseWorkLinks(inputs, { fetchImpl = fetch, beforeRequest } = {}) {
+export async function parseWorkLinks(inputs, { fetchImpl = fetch, beforeRequest, signal } = {}) {
   if (!Array.isArray(inputs)) throw new TypeError("links 必须为数组");
   const ids = new Map(); const errors = []; const entries = [];
   for (const [index, raw] of inputs.entries()) {
     const input = typeof raw === "string" ? raw.trim() : "";
     try {
-      if (!input) throw new Error("作品链接不能为空且必须为文字");
-      let id = ID.test(input) ? input : null;
-      if (!id) {
-        const match = input.match(/https?:\/\/[^\s<>"']+/u);
-        if (!match) throw new Error("未找到可识别的作品链接或 ID");
-        const url = allowedUrl(match[0].replace(/[，。；！）)、]+$/u, ""));
-        if (!url) throw new Error("仅支持抖音公开作品链接");
-        id = extractId(url) ?? await resolveLink(url, fetchImpl, beforeRequest);
-      }
+      const identified = identifyWorkLink(input);
+      const id = identified.id ?? await resolveLink(new URL(identified.url), fetchImpl, beforeRequest, signal);
       const duplicate = ids.has(id);
       if (!duplicate) ids.set(id, input);
       entries.push({ index, input, id, duplicate });
     } catch (error) {
-      if (error.jobControl) throw error;
+      if (signal?.aborted || error.jobControl) throw error;
       const entry = { index, input, reason: error.message };
       errors.push(entry); entries.push(entry);
     }

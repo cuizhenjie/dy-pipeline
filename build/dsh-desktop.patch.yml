@@ -31,9 +31,17 @@
 - id: ui-sidebar-browser
   disabled: false
 
+# Creator is also the registry default for callers that do not request a preset.
+- id: agent-preset-registry
+  config:
+    default: cordis
+
 - insert:
     - id: dsh-desktop-client-ui
       name: dsh-desktop-client-ui
+      config:
+        newSessionPreset: cordis
+        showWorkbenchHome: false
 
     - id: dsh-desktop-workbenches
       name: dsh-desktop-workbenches

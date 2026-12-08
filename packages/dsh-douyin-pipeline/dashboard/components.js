@@ -121,12 +121,12 @@ export function beginBusy(button) {
 const jobOperations = {
   queued: ['pause', 'terminate'], running: ['pause', 'terminate'], pausing: ['terminate'],
   paused: ['resume', 'terminate'], interrupted: ['resume', 'terminate'], blocked: ['resume', 'terminate'],
-  success: ['delete'], partial: ['delete'], failed: ['delete'], terminated: ['delete'],
+  success: ['delete'], partial: ['delete'], failed: ['retry', 'delete'], terminated: ['delete'],
 }
 export function jobAvailableActions(status) { return Object.hasOwn(jobOperations, status) ? [...jobOperations[status]] : [] }
 export function JobControls(job, pending = false) {
-  const labels = { pause: '暂停', resume: '恢复', terminate: '终止', delete: '删除记录' }
-  return `<div class="cell-actions job-controls">${jobAvailableActions(job.status).map(action => `<button type="button" data-job-action="${action}" data-job-id="${escapeHtml(job.job_id)}"${pending ? ' disabled' : ''}${['terminate','delete'].includes(action) ? ' class="danger"' : ''}>${labels[action]}</button>`).join('')}</div>`
+  const labels = { retry: '重新采集', pause: '暂停', resume: '恢复', terminate: '终止', delete: '删除记录' }
+  return `<div class="cell-actions job-controls">${jobAvailableActions(job.status).filter(action => action !== 'retry' || job.params).map(action => `<button type="button" data-job-action="${action}" data-job-id="${escapeHtml(job.job_id)}"${pending ? ' disabled' : ''}${['terminate','delete'].includes(action) ? ' class="danger"' : ''}>${labels[action]}</button>`).join('')}</div>`
 }
 export function jobConfirmation(job, action) {
   if (!['terminate','delete'].includes(action)) throw Error('该操作不需要破坏性确认')

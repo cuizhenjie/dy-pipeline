@@ -206,27 +206,10 @@ export const TOOLS = [
     if (!slugs.length && !customWords.length) throw new Error('slugs 与 customWords 至少提供一个')
     return truncate(JSON.stringify(await api('POST', '/soyoung/seed-keywords', { slugs, customWords, autoSearch: a.autoSearch === true }), null, 2))
   }),
-  define('douyin_redfox_search', '真实动作：通过已配置的 RedFox 免登录计费通道抓取抖音热门作品或日/周榜单并入库（不含评论，须用户确认后设 confirm=true）。', {
-    keyword: string('搜索词（mode=search 或 search_wide 时必填）'),
-    mode: string('抓取模式', { enum: ['search', 'search_wide', 'daily_hot', 'weekly_rise'] }),
-    sortType: string('排序：4 最热（默认）/ 0 综合 / 2 最新', { enum: ['0', '2', '4'] }),
-    confirm: { type: 'boolean', description: '确认执行计费接口调用（必须为 true）' },
-  }, ['confirm'], async a => {
-    if (a.confirm !== true) throw new Error('RedFox 为外部计费通道，必须传 confirm=true 确认范围')
-    const mode = a.mode || 'search'
-    if (mode.startsWith('search') && !a.keyword) throw new Error('搜索模式需要提供 keyword')
-    return truncate(JSON.stringify(await api('POST', '/redfox/search', {
-      keyword: a.keyword || '',
-      mode,
-      sortType: a.sortType ? Number(a.sortType) : 4,
-      confirmMetered: true,
-    }), null, 2))
-  }),
-  define('douyin_media_download', '真实动作：管理抖音作品无水印视频/图文素材采集下载（支持 DDR 主通道与 RedFox 兜底）。start 提交异步下载，status 查询单条，list 列出记录，delete 删除本地文件。', {
+  define('douyin_media_download', '真实动作：管理抖音作品无水印视频/图文素材采集下载（通过本机采集助手单通道）。start 提交异步下载，status 查询单条，list 列出记录，delete 删除本地文件。', {
     action: string('操作类型', { enum: ['start', 'status', 'list', 'delete'] }),
     workId: string('作品 ID（start 时与 url 二选一，list 时可选过滤）'),
     url: string('抖音作品链接（start 时与 workId 二选一）'),
-    channel: string('下载通道：auto 自动（优先DDR）/ ddr / redfox', { enum: ['auto', 'ddr', 'redfox'] }),
     id: string('下载任务 UUID（status / delete 时必填）'),
   }, ['action'], async a => {
     if (a.action === 'list') {
@@ -241,7 +224,6 @@ export const TOOLS = [
     return truncate(JSON.stringify(await api('POST', '/downloads', {
       ...(a.workId ? { workId: a.workId } : {}),
       ...(a.url ? { url: a.url } : {}),
-      ...(a.channel ? { channel: a.channel } : {}),
     }), null, 2))
   }),
   define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿。topic_radar 按本地作品库互动排序选题，库不足返回中文空态，不轮换固定标题。compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。asset_* 管理本账号素材库（只收 own_finished / authorized_grant，不收他人下载）。另有 list/get/delete 蓝图历史。', {

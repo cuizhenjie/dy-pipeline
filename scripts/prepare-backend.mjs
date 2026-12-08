@@ -1,7 +1,5 @@
-// 把 douyin-pipeline 的代码与生产依赖打进桌面端的 build/backend，
-// 供 electron-builder 作为 extraResources 一起分发。
-// 源目录优先使用 DSH_BACKEND_SOURCE 或同级 ../douyin-pipeline，
-// 缺失时回退到仓库内嵌的 packages/douyin-pipeline-backend，保证 Windows/CI 独立可打包。
+// 源目录默认使用仓库内嵌的 packages/douyin-pipeline-backend，保证本地与 CI 产出一致；
+// 需要联调外部仓库时用 DSH_BACKEND_SOURCE 显式覆盖，最后才回退到同级 ../douyin-pipeline。
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -10,8 +8,8 @@ import { fileURLToPath } from 'node:url'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const candidates = [
   process.env.DSH_BACKEND_SOURCE ? resolve(process.env.DSH_BACKEND_SOURCE) : null,
-  join(repoRoot, '..', 'douyin-pipeline'),
-  join(repoRoot, 'packages', 'douyin-pipeline-backend')
+  join(repoRoot, 'packages', 'douyin-pipeline-backend'),
+  join(repoRoot, '..', 'douyin-pipeline')
 ].filter(Boolean)
 
 const source = candidates.find((dir) => existsSync(join(dir, 'package.json')) && existsSync(join(dir, 'src', 'main.mjs')))

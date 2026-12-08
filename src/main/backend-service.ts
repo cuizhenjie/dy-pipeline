@@ -346,7 +346,18 @@ class BackendService {
     if (stale) {
       rmSync(this.runtimePipeline, { recursive: true, force: true })
       cpSync(sourcePipeline, this.runtimePipeline, { recursive: true })
+
+      // Windows 的独立 node.exe 与 pipeline 一起同步；升级后旧运行时不再复用。
+      const sourceRuntime = join(this.resourcesRoot, 'runtime')
+      const targetRuntime = join(this.runtimeRoot, 'runtime')
+      rmSync(targetRuntime, { recursive: true, force: true })
+      if (existsSync(sourceRuntime)) cpSync(sourceRuntime, targetRuntime, { recursive: true })
+
       writeFileSync(join(this.runtimeRoot, 'manifest.json'), JSON.stringify(sourceManifest ?? {}, null, 2))
+    }
+
+    if (process.platform === 'win32' && !existsSync(join(this.runtimeRoot, 'runtime', 'node.exe'))) {
+      throw new Error('未找到 Windows 独立 node.exe：请使用 Node >= 24 执行 npm run backend:prepare 后重新打包')
     }
 
     mkdirSync(this.dataDir, { recursive: true })
@@ -536,7 +547,7 @@ class BackendService {
     const ddrEnv = resolveDdrEnv(this.settings.ddr)
     if (ddrEnv.error) {
       this.lastError = ddrEnv.error
-      console.warn('[backend] DDR 配置被拒绝：', ddrEnv.error)
+      console.warn('[backend] 采集助手配置被拒绝：', ddrEnv.error)
     }
     const redfoxKey = (process.env.REDFOX_API_KEY || this.settings.redfoxApiKey || '').trim()
     // 子进程的实际启动/终止集中在 backend-service-helpers（argv 数组，不经过 shell）。

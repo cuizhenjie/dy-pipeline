@@ -1,37 +1,37 @@
-# 抖音采集与内容复盘 · 0.4.2
+# 抖音采集与内容复盘 · 0.8.2
 
-基于已运行的 DouyinDataReview（DDR）采集器，提供关键词发现、内部矩阵链接导入、评论与回复入库、定时刷新、查询导出和固定快照报告。DSH 插件按用户指定的 [dsh-guizang-design](https://github.com/op7418/dsh-guizang-design) 的 Host / Client / tools / Skill / 页面结构独立实现。
+基于已运行的采集助手，提供关键词发现、内部矩阵链接导入、评论与回复入库、定时刷新、查询导出和固定快照报告。DSH 插件按用户指定的 [dsh-guizang-design](https://github.com/op7418/dsh-guizang-design) 的 Host / Client / tools / Skill / 页面结构独立实现。
 
-这是两个需要配合的交付件：本目录是管道服务；`dsh-douyin-pipeline/` 是 DSH 插件。DDR 是独立前置，不包含在插件 tgz 中。插件不替用户登录，不发布评论或私信，不做客户意向/负面真实性等 AI 判断。
+这是两个需要配合的交付件：本目录是管道服务；`dsh-douyin-pipeline/` 是 DSH 插件。采集助手是独立前置，不包含在插件 tgz 中。插件不替用户登录，不发布评论或私信，不做客户意向/负面真实性等 AI 判断。
 
 ## 运行前置
 
 - Node.js 24 或以上（使用内置 `node:sqlite`）。Excel 解析依赖锁定的 ExcelJS 4.4.0；源码交付先执行 `npm ci --omit=dev --ignore-scripts`。
-- DDR 已启动，用户完成其授权登录。源码版和桌面版的端口可能不同，以实际运行地址为准；示例默认 `127.0.0.1:4765`，已知桌面版通常使用 `47652`，不能把端口猜测当健康验证。
+- 采集助手已启动，用户完成其授权登录。源码版和桌面版的端口可能不同，以实际运行地址为准；示例默认 `127.0.0.1:4765`，已知桌面版通常使用 `47652`，不能把端口猜测当健康验证。
 - 本地配置 `config.json`，业务数据默认为本项目的 `data/`。不要打包或提交该文件和数据目录。
 
 ```sh
 npm ci --omit=dev --ignore-scripts
 cp config.example.json config.json
-# 编辑collector.baseUrl、dataDir和调度设置后运行；不会自动安装DDR。
+# 编辑collector.baseUrl、dataDir和调度设置后运行；不会自动安装采集助手。
 node src/main.mjs
 ```
 
-若使用单独的管道 `.tgz`，解压后将交付包的 `runtime-package-lock.json` 复制为同目录 `package-lock.json`，再运行上述 `npm ci`。不要把插件 tgz 当作包含 DDR 或管道的独立应用。
+若使用单独的管道 `.tgz`，解压后将交付包的 `runtime-package-lock.json` 复制为同目录 `package-lock.json`，再运行上述 `npm ci`。不要把插件 tgz 当作包含采集助手或管道的独立应用。
 
-可用 `PIPELINE_CONFIG` 指定独立配置文件，`PIPELINE_DATA_DIR` 指定数据目录，`PIPELINE_COLLECTOR_URL` 覆盖本机DDR地址。配置文件中的相对数据目录按配置文件所在目录解析。
+可用 `PIPELINE_CONFIG` 指定独立配置文件，`PIPELINE_DATA_DIR` 指定数据目录，`PIPELINE_COLLECTOR_URL` 覆盖本机采集助手地址。配置文件中的相对数据目录按配置文件所在目录解析。
 
 可选设置 `PIPELINE_API_TOKEN`；启用时，管道与插件进程必须使用同一个值。不要将令牌写进插件源码、文档或分发包。服务仅绑定本机，拒绝不匹配的Host和跨源请求。
 
-## 采集器（DDR）托管生命周期
+## 采集助手托管生命周期
 
-管道进程是 DDR 采集器的**唯一生命周期宿主**：常驻（daemon）模式下管道自动探测并托管采集器的启停，桌面端和 launchd 只管理管道本身。一次性任务模式（`--once`）从不托管采集器。
+管道进程是采集助手的**唯一生命周期宿主**：常驻（daemon）模式下管道自动探测并托管采集器的启停，桌面端和 launchd 只管理管道本身。一次性任务模式（`--once`）从不托管采集器。
 
 启动方式解析优先级（找到第一个即用，全程 argv 数组、不经 shell）：
 
 1. `config.collector.launch`：`{ "command": "…", "args": ["…"], "cwd": "…/目录" }`（`cwd` 必须是已存在的绝对路径目录）；
 2. 环境变量 `PIPELINE_DDR_COMMAND`（+ 可选 `PIPELINE_DDR_ARGS`，JSON 字符串数组；`PIPELINE_DDR_CWD`）；
-3. DDR 源码目录探测：依次检查 `config.collector.ddrHome`、`PIPELINE_DDR_HOME`、`DDR_HOME`，以及项目兄弟目录 `../douyin-data-review-research/DouyinDataReview`、`../DouyinDataReview`（目录内需含 `collector/server.mjs`；按 `baseUrl` 端口启动）。
+3. 采集助手源码目录探测：依次检查 `config.collector.ddrHome`、`PIPELINE_DDR_HOME`、`DDR_HOME`，以及项目兄弟目录 `../douyin-data-review-research/DouyinDataReview`、`../DouyinDataReview`（目录内需含 `collector/server.mjs`；按 `baseUrl` 端口启动）。
 
 行为要点：
 
@@ -48,7 +48,7 @@ node src/main.mjs
 | `PIPELINE_SUPERVISED=1` | 由外层宿主（launchd KeepAlive / 桌面端）托管时设置：每 60 秒比对 `src/**/*.mjs` 代码指纹，空闲（无 queued/running/pausing/terminating 任务）时自动退出以加载新代码；无此开关完全不重启 |
 | `PIPELINE_EXIT_ON_STDIN_EOF=1` | 仅由提供 stdin 管道的父进程（桌面端）设置：父进程死亡（含 SIGKILL）时 stdin EOF 触发优雅关闭。launchd `/dev/null` stdin 场景禁止设置 |
 
-因此：`scripts/ddr-supervisor.sh` 不再直接拉起/停止 DDR，只保证管道在线（由管道托管 DDR）；桌面端通过管道的环境变量传递 DDR 配置，不再独立 spawn 采集器。`GET /health` 还提供 `apiVersion`、`startedAt`、`buildId`，`pipelineVersion` 改为读取 `package.json`；未知接口的 404 响应会提示“若管道进程早于当前代码启动，请重启管道服务后重试”。
+因此：`scripts/ddr-supervisor.sh` 不再直接拉起/停止采集助手，只保证管道在线（由管道托管采集助手）；桌面端通过管道的环境变量传递采集助手配置，不再独立 spawn 采集器。`GET /health` 还提供 `apiVersion`、`startedAt`、`buildId`，`pipelineVersion` 改为读取 `package.json`；未知接口的 404 响应会提示“若管道进程早于当前代码启动，请重启管道服务后重试”。
 
 ## 升级已有实例
 
@@ -64,7 +64,7 @@ node src/main.mjs
 - 外部搜索：按任务固定参考时间筛选近15天，点赞≥50；详情再次核对，未知/非法/未来时间不算合格。内部矩阵链接导入不受该门槛限制。
 - 作品按ID去重，来源与关键词使用关联表；同一作品可以同时属于外部发现和内部矩阵，跨词命中不会覆盖。
 - 一级评论、二级回复保留作品与父级关系；新增计数不包含旧评论更新。没有平台ID时的本地标识会明确区分，不伪装为平台ID。
-- 单轮预算、DDR上限、分页异常、回复数量限制、会话失效和疑似文本截断都记录不完整原因。“success”仅描述本次可访问范围的执行结果，不是平台全量保证。
+- 单轮预算、采集助手上限、分页异常、回复数量限制、会话失效和疑似文本截断都记录不完整原因。“success”仅描述本次可访问范围的执行结果，不是平台全量保证。
 - 登录/验证受阻后暂停整个队列，暂停状态跨重启保存。完成用户侧登录处理后，显式解除全局暂停，再恢复支持恢复的原任务，或按需提交新任务。
 - 调度默认关闭；启用后按配置时区（默认Asia/Shanghai）运行。任务不能互相重叠。原始日志为接口归一化观察及事件，不宣称保存了完整平台原始响应。
 
@@ -84,7 +84,7 @@ node src/main.mjs
 
 预览只解析分享链接，不采集或写回。抖音短链解析生成文本作品 ID 和 `https://www.douyin.com/video/<ID>`。有效作品按 ID 去重提交采集，原始行、重复行和校验错误保留。首次可从源批次“回填解析结果”，将 ID 和网页链接写入单独列；原分享列不覆盖。目标列不存在时先在飞书新增文本“作品ID”和超链接“网页链接”，再读取结构。本插件不自动创建来源表的行或列。
 
-采集后在作品列表查看点赞、评论、分享、收藏及完整性；博主列表汇总当前库中作品和已知互动；评论列表保留作品、评论者、父评论关系，支持筛选与完整 CSV 导出。未知指标保持未知，真实 0 保留。导入中的待采作品不伪装为已采作品，不进入报告。
+采集后在作品列表查看点赞、评论、分享、收藏及完整性；作品下载后视频即归入素材库，同一作品只保留一条素材记录，作品行显示归入状态并可一键跳到素材库定位该条；博主列表汇总当前库中作品和已知互动；评论列表保留作品、评论者、父评论关系，支持筛选与完整 CSV 导出。未知指标保持未知，真实 0 保留。导入中的待采作品不伪装为已采作品，不进入报告。
 
 在作品列表勾选作品，按作品 ID 匹配目标表，映射字段，核对逐行差异后执行回传。重复 ID 的全部匹配行会列入预览；未匹配不新建行，未采到的指标不覆盖原值。预览冻结目标、字段和源记录，执行前重新读取核对；遇到并发修改、权限或表结构变化会停止。飞书没有提供本实现可用的原子比较交换，外部编辑仍可能发生在最后一次核对与写入之间；执行后读回检查并标记不确定结果，不自动重试写入。
 
@@ -109,6 +109,9 @@ node src/main.mjs
 | GET /works | account/url/keyword/source/since/until/limit/offset筛选分页 |
 | GET /works?format=csv | 按相同筛选完整导出，不受分页limit截断 |
 | GET /works/:id/comments[.csv] | 评论、回复关系及作品完整性 |
+| POST /downloads | `{ "workId": "作品ID" }` 或 `{ "url": "作品链接" }`；入队即按视频建档，同一作品只保留一条素材记录 |
+| GET /downloads | 本机下载记录；workId 过滤 |
+| GET /materials | 素材库分页：kind（video/image/audio/archive/other）、status、q（可按作品 ID 定位） |
 | DELETE /comments/:cid | 删除本机单条评论及其子回复；不影响抖音平台上的评论 |
 | DELETE /works/:id/comments | 清空某作品在本机的全部评论记录 |
 | POST /reports | title/source/since/until；创建固定快照 |
@@ -122,6 +125,9 @@ node src/main.mjs
 | GET /comments | workId/account/q/level/since/until/limit/offset；format=csv 全量筛选导出 |
 | POST /writebacks/preview | workIds + 目标表 + 字段ID映射；或 importId 从可信源行回填 |
 | POST /writebacks/:id/execute；GET /writebacks/:id | 执行冻结计划、只读查询状态 |
+| GET /analysis?workId=&breakdownId= | 作品分析：内容侧指标、爆款率评分与爆款基线两侧对照 |
+| POST /analysis/compare | 同上，并让管理设置里的模型给出与爆款基线的可比较差异 |
+| POST /studio/clone-plan | 对标作品 + IP 人设 + 医美词条 → 5 镜合规克隆分镜方案，存入蓝图库 |
 
 日期可用YYYY-MM-DD（按上海自然日）或带时区ISO时间。since/until筛选**首次采集时间**，不是作品发布时间。作品分页按稳定ID排序。
 
@@ -129,7 +135,7 @@ node src/main.mjs
 
 报告由数据库确定性计算，冻结作品数、账号数、关键词贡献、内外来源、已采一级/二级评论、已知累计互动和采集质量。它不是个人观看年报，也不把当前累计互动叫作年度新增。没有播放分母不算互动率；没有可比基线不算增长；null显示未知。相同作品的内外分项可以重叠，总数不重复。
 
-报告页面及独立HTML导出使用同一个快照。后续采集不改变旧报告。DDR展示接口仍可能截断长文案/评论、忽略无cid评论；无法获得的数据不补造，真实接口完整性需实测。
+报告页面及独立HTML导出使用同一个快照。后续采集不改变旧报告。采集助手的展示接口仍可能截断长文案/评论、忽略无cid评论；无法获得的数据不补造，真实接口完整性需实测。
 
 ## 飞书（可选）
 
@@ -154,6 +160,6 @@ npm test
 npm pack --ignore-scripts
 ```
 
-测试使用临时SQLite和模拟DDR，不读取config.json或真实data，不发真实采集请求。浏览器演示fixture与真实数据严格分离。历史本机 scripts/ 下的接线、登录监视和真实采集冒烟脚本不包含在本次分发包，也不作为部署步骤执行。
+测试使用临时SQLite和模拟采集助手，不读取config.json或真实data，不发真实采集请求。浏览器演示fixture与真实数据严格分离。历史本机 scripts/ 下的接线、登录监视和真实采集冒烟脚本不包含在本次分发包，也不作为部署步骤执行。
 
 内部交付还需在目标DSH版本验证插件安装、加载、侧栏入口和业务操作，以及授权的真实搜索/链接/评论/回复。标准Harness插件入口与Desktop专属工作台切换器不同；本包不硬依赖desktopWorkbenches服务。

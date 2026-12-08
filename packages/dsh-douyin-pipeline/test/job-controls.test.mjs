@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { jobAvailableActions, JobControls, jobConfirmation, createJobOperationGate, Badge, Modal, setDisabled } from '../dashboard/components.js'
 
 test('job controls match backend eligibility and never offer deletion for active or resumable tasks',()=>{
-  const matrix={queued:['pause','terminate'],running:['pause','terminate'],pausing:['terminate'],paused:['resume','terminate'],interrupted:['resume','terminate'],blocked:['resume','terminate'],terminating:[],terminated:['delete'],success:['delete'],partial:['delete'],failed:['delete'],unknown:[],constructor:[]}
+  const matrix={queued:['pause','terminate'],running:['pause','terminate'],pausing:['terminate'],paused:['resume','terminate'],interrupted:['resume','terminate'],blocked:['resume','terminate'],terminating:[],terminated:['delete'],success:['delete'],partial:['delete'],failed:['retry','delete'],unknown:[],constructor:[]}
   for(const [status,expected] of Object.entries(matrix)) {
     assert.deepEqual(jobAvailableActions(status),expected)
-    const html=JobControls({job_id:'job"<script>',status},true)
+    const html=JobControls({job_id:'job"<script>',status,params:{}},true)
     assert.equal((html.match(/ disabled/g)||[]).length,expected.length)
     assert.ok(!html.includes('<script>'))
   }
+  assert.doesNotMatch(JobControls({job_id:'legacy',status:'failed',params:null}), /重新采集/)
   for(const state of ['pausing','paused','terminating','terminated']) assert.ok(!Badge(state).includes('状态待核对'))
   const copy=jobAvailableActions('running');copy.push('delete');assert.deepEqual(jobAvailableActions('running'),['pause','terminate'])
 })

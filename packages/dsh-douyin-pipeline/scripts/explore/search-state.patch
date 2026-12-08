@@ -1,0 +1,102 @@
+--- a/ExploreWorkspace.tsx
++++ b/ExploreWorkspace.tsx
+@@ -1,2 +1,3 @@
++import { OfficialResults, desktopSearchKeyword } from "workbench:official-results";
+ import React, { useEffect, useRef, useState } from "react";
+ import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+@@ -23,4 +24,5 @@
+ const count = (value?: number | null) => value === undefined || value === null ? "—" : value >= 10000 ? `${(value / 10000).toFixed(1).replace(/\.0$/u, "")}万` : value.toLocaleString("zh-CN");
+ const date = (value?: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleDateString("zh-CN") : "";
++type SearchResults = ExplorePage & { relevance?: { sourceCount: number; keptCount: number } };
+ type ActionIntent = { action: ExploreAction["action"]; label: string; desired?: boolean; text?: string };
+ type Props = {
+@@ -68,5 +70,5 @@
+   const [query, setQuery] = useState("");
+   const [searchQuery, setSearchQuery] = useState<ExploreQuery | null>(null);
+-  const [results, setResults] = useState<ExplorePage | null>(null);
++  const [results, setResults] = useState<SearchResults | null>(null);
+   const [profile, setProfile] = useState<ExplorePage | null>(null);
+   const [detail, setDetail] = useState<ExplorePage | null>(null);
+@@ -130,4 +132,7 @@
+   const analysisId = analysisRecord && analysisVideoIdOf(analysisRecord);
+   const page = detail ?? profile ?? results;
++  const filteredCount = results?.relevance?.keptCount === 0 ? results.relevance.sourceCount : 0;
++  const showStart = connection && !page && !loading && !error && !notice;
++  const initialKeyword = showStart && mode === "videos" ? desktopSearchKeyword(query) : null;
+   const pendingKey = (action: string) => `${action === "follow" ? profile?.sessionId : detail?.sessionId}:${action}`;
+ 
+@@ -146,5 +151,10 @@
+     try {
+       const next = await readExplore(connection, input, controller.signal);
+-      if (current !== generation.current) return;
++      if (current !== generation.current || controller.signal.aborted) {
++        if (!input.sessionId && !sessions.current.has(next.sessionId)) {
++          void closeExplore(connection, [next.sessionId]).catch(() => {});
++        }
++        return;
++      }
+       sessions.current.add(next.sessionId);
+       if (target === "results") { setResults(next); setSearchQuery({ ...input, sessionId: undefined }); setProfile(null); setDetail(null); setComments(null); }
+@@ -154,5 +164,5 @@
+       if (!more && target !== "comments") requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: 0, animated: false }));
+     } catch (cause) {
+-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "读取失败，请重试。");
++      if (current === generation.current && !controller.signal.aborted) setError(cause instanceof Error ? cause.message : "读取失败，请重试。");
+     } finally {
+       clearTimeout(timeout);
+@@ -164,4 +174,19 @@
+     requestRef.current?.abort();
+     locked.current = false; setLoading(null); setNotice("已取消读取，可以重新搜索。");
++  }
++  function startSearch(input: ExploreQuery, target: "results" | "profile" | "detail") {
++    if (!connection || locked.current) return;
++    // Only submitting a search replaces the navigation trail. Opening cards and loading more keep it.
++    setResults(null);
++    setSearchQuery(null);
++    setProfile(null);
++    setDetail(null);
++    setComments(null);
++    setPending([]);
++    setCommentText("");
++    const previousSessions = [...sessions.current];
++    sessions.current.clear();
++    if (previousSessions.length) void closeExplore(connection, previousSessions).catch(() => {});
++    void load(input, target);
+   }
+   function search() {
+@@ -170,10 +195,10 @@
+     const profileMatch = /^https:\/\/(?:www\.)?douyin\.com\/user\/([\w-]+)/u.exec(candidate);
+     const videoMatch = /^https:\/\/(?:www\.)?douyin\.com\/(?:video|note)\/(\d+)/u.exec(candidate);
+-    if (profileMatch?.[1]) void load({ kind: "profile", id: profileMatch[1] }, "profile");
+-    else if (videoMatch?.[1] || /^\d{15,30}$/u.test(candidate)) void load({ kind: "detail", id: videoMatch?.[1] ?? candidate }, "detail");
+-    else void load({ kind: mode, query: candidate }, "results");
++    if (profileMatch?.[1]) startSearch({ kind: "profile", id: profileMatch[1] }, "profile");
++    else if (videoMatch?.[1] || /^\d{15,30}$/u.test(candidate)) startSearch({ kind: "detail", id: videoMatch?.[1] ?? candidate }, "detail");
++    else startSearch({ kind: mode, query: candidate }, "results");
+   }
+   // 点热点榜里的热点：热点是内容话题，直接按内容搜
+-  function searchHotTopic(topic: string) { setMode("videos"); setQuery(topic); void load({ kind: "videos", query: topic }, "results"); }
++  function searchHotTopic(topic: string) { setMode("videos"); setQuery(topic); startSearch({ kind: "videos", query: topic }, "results"); }
+   function back() { setError(null); setNotice(null); setComments(null); if (detail) setDetail(null); else setProfile(null); scrollRef.current?.scrollTo({ y: 0, animated: false }); }
+   async function commitAction() {
+@@ -323,13 +348,16 @@
+ 
+     {results && !profile && !detail ? <>
+-      <View style={styles.between}><Text {...ws("e-section")} style={styles.sectionTitle}>{`“${searchQuery?.query}”的${results.kind === "users" ? "用户" : "内容"}`}</Text><Text style={styles.muted}>已加载 {results.items.length} 条</Text></View>
++      <View style={styles.between}><Text {...ws("e-section")} style={styles.sectionTitle}>{`“${searchQuery?.query}”的${results.kind === "users" ? "用户" : "内容"}`}</Text><Text style={styles.muted}>{filteredCount > 0 ? "采集器匹配" : "已加载"} {results.items.length} 条</Text></View>
+       {results.kind === "users" ? <View style={styles.userList}>{(results.items as ExploreUser[]).map((author) => <Pressable key={author.id} accessibilityRole="button" accessibilityLabel={`查看用户：${author.name}`} disabled={busy} onPress={() => openProfile(author)} {...ws("e-box e-user")} style={[styles.userCard, narrow && styles.userCardNarrow]}>
+         <Avatar user={author} /><View style={styles.userCopy}><Text {...ws("e-name small")} numberOfLines={1} style={styles.userName}>{author.name}</Text><Text style={styles.muted}>抖音号：{author.handle || "未提供"}</Text><Text numberOfLines={2} style={styles.userBio}>{author.bio || "还没有个人简介"}</Text></View><View style={styles.userNumbers}><Text style={styles.cardTitle}>{count(author.followers)}</Text><Text style={styles.muted}>粉丝</Text></View><ChevronRight color={color.textMuted} size={18} />
+       </Pressable>)}</View> : videoCards(results)}
+-      {!results.items.length ? <View style={styles.empty}><Search size={30} color={color.textMuted} /><Text {...ws("e-section")} style={styles.sectionTitle}>没有找到相关结果</Text><Text style={styles.emptyText}>换一个更具体的名字或关键词试试。</Text></View> : null}
++      {!results.items.length ? <View style={styles.empty}><Search size={30} color={color.textMuted} /><Text {...ws("e-section")} style={styles.sectionTitle}>{filteredCount > 0 ? `已读取的 ${filteredCount} 条作品均未匹配关键词` : "没有找到相关结果"}</Text><Text style={styles.emptyText}>{filteredCount > 0 && results.hasMore !== false && !results.limited && !results.offTopic ? "可以加载更多，或换一个关键词。" : "换一个更具体的名字或关键词试试。"}</Text></View> : null}
++      {results.kind === "videos" && results.items.length === 0 && filteredCount > 0 && searchQuery?.query && !loading && !error && !notice ?
++        <OfficialResults key={results.sessionId + ":" + searchQuery.query} keyword={searchQuery.query} /> : null}
+       {searchQuery ? moreButton(results, searchQuery, "results") : null}
+     </> : null}
+-    {connection && !page && !loading ? <HotTopicsCard connection={connection} disabled={busy} onSearch={searchHotTopic} /> : null}
+-    {connection && !page && !loading ? <View {...ws("e-empty")} style={styles.empty}><View {...ws("w-emptyicon")} style={styles.emptyIcon}><Search size={32} color={color.cyan} /></View><Text {...ws("w-emptytitle")} style={styles.sectionTitle}>下一次发现，从这里开始</Text><Text style={styles.emptyText}>搜索用户，浏览 TA 的公开作品；或搜索内容，打开详情与评论。</Text><Text style={styles.muted}>也可以粘贴抖音用户主页或作品链接。</Text></View> : null}
++    {initialKeyword ? <OfficialResults key={"initial:" + initialKeyword} keyword={initialKeyword} /> : null}
++    {showStart ? <View style={initialKeyword ? { display: "none" } : undefined}><HotTopicsCard connection={connection} disabled={busy} onSearch={searchHotTopic} /></View> : null}
++    {showStart && !initialKeyword ? <View {...ws("e-empty")} style={styles.empty}><View {...ws("w-emptyicon")} style={styles.emptyIcon}><Search size={32} color={color.cyan} /></View><Text {...ws("w-emptytitle")} style={styles.sectionTitle}>下一次发现，从这里开始</Text><Text style={styles.emptyText}>搜索用户，浏览 TA 的公开作品；或搜索内容，打开详情与评论。</Text><Text style={styles.muted}>也可以粘贴抖音用户主页或作品链接。</Text></View> : null}
+ 
+     <Modal transparent visible={Boolean(intent)} animationType="fade" onRequestClose={() => setIntent(null)}>

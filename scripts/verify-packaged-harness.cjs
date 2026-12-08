@@ -137,6 +137,13 @@ async function verifyHarness(appRoot, resources, executable) {
 
 async function verifyRuntime(appRoot, resources, executable) {
   const count = verifyDependencyClosure(appRoot)
+  for (const name of ['mark-3cool.png', 'startup-3cool.png']) {
+    const [brandSource, frontendMark] = await Promise.all([
+      fsp.readFile(path.join(resources, name)),
+      fsp.readFile(path.join(appRoot, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets', name))
+    ])
+    if (!brandSource.equals(frontendMark)) throw new Error(`Packaged Harness image ${name} differs from its desktop source`)
+  }
   await verifyTerminal(appRoot)
   await verifyHarness(appRoot, resources, executable)
   console.log(`Packaged Harness, bootstrap, native modules, terminal and ${count} dependency manifests passed`)

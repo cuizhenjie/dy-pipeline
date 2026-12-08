@@ -33,7 +33,11 @@ describe('douyin-pipeline self-contained backend and plugin integration', () => 
       await readFile(join(projectRoot, 'packages', 'dsh-douyin-pipeline', 'package.json'), 'utf8')
     ) as { devDependencies?: unknown; version: string }
     expect(pluginPkg.devDependencies).toBeUndefined()
-    expect(pluginPkg.version).toBe('0.5.0')
+    const hostLock = JSON.parse(await readFile(join(projectRoot, 'package-lock.json'), 'utf8')) as {
+      packages: Record<string, { version?: string }>
+    }
+    expect(pluginPkg.version).toMatch(/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u)
+    expect(pluginPkg.version).toBe(hostLock.packages['packages/dsh-douyin-pipeline']?.version)
   })
 
   it('resolves macOS Electron Helper executable for node-mode child processes', () => {

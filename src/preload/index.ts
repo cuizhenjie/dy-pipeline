@@ -1,3 +1,4 @@
+import { officialSearchIpc, type OfficialSearchResult } from '../shared/official-douyin-search'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { createSidebarBrowserBridge } from './sidebar-browser'
 import { isHarnessBootPage } from '../shared/harness-boot'
@@ -503,6 +504,8 @@ contextBridge.exposeInMainWorld(
   'dshDesktop',
   Object.freeze({
     protocolVersion: 1,
+    officialDouyinSearch: (query: string, id: string): Promise<OfficialSearchResult> => ipcRenderer.invoke(officialSearchIpc.read, query, id),
+    cancelOfficialDouyinSearch: (id: string): Promise<void> => ipcRenderer.invoke(officialSearchIpc.cancel, id),
     browser: process.isMainFrame && isHarnessBootPage(location.href) ? createSidebarBrowserBridge() : undefined,
     openMobilePairing: (): Promise<void> => ipcRenderer.invoke('mobile:open-pairing'),
     getMobileStatus: (): Promise<{ connected?: boolean }> => ipcRenderer.invoke('mobile:status'),

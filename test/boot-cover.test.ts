@@ -94,7 +94,10 @@ describe('boot cover lifecycle', () => {
     expect(shadow?.querySelector('h1')?.textContent).toBe('Starting herness')
     expect(shadow?.querySelector('img.mark')?.getAttribute('src')).toBe(BOOT_COVER_MARK_URL)
     expect(shadow?.querySelectorAll('img')).toHaveLength(1)
-    expect(BOOT_COVER_MARK_URL).toBe('dsh-desktop://desktop/startup-3cool.png')
+    for (const page of ['dsh-desktop://harness/', 'http://127.0.0.1:43129/']) {
+      const mark = new URL(BOOT_COVER_MARK_URL, page)
+      expect(mark.href).toBe(new URL('/assets/startup-3cool.png', page).href)
+    }
     expect(shadow?.querySelector('.markFrame')?.getAttribute('aria-hidden')).toBe('true')
 
     const desktop = document.implementation.createHTMLDocument()

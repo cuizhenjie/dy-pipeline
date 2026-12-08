@@ -1,5 +1,5 @@
 diff --git a/node_modules/@deepseek-ai/dsh-client-ui-agent-preset/lib/client.js b/node_modules/@deepseek-ai/dsh-client-ui-agent-preset/lib/client.js
-index 96cd2e8..f583a2c 100644
+index 96cd2e8..d1e8586 100644
 --- a/node_modules/@deepseek-ai/dsh-client-ui-agent-preset/lib/client.js
 +++ b/node_modules/@deepseek-ai/dsh-client-ui-agent-preset/lib/client.js
 @@ -1297,6 +1297,7 @@ window.__ModuleLoader__.load({
@@ -18,6 +18,15 @@ index 96cd2e8..f583a2c 100644
  			...guideZh,
  			builtInGroup: "内置",
  			customGroup: "自定义",
+@@ -1911,7 +1913,7 @@ window.__ModuleLoader__.load({
+ 				label,
+ 				introduced
+ 			]);
+-			if (!main) return null;
++			if (!main || globalThis.__DSH_DESKTOP_UI__?.newSessionPreset) return null;
+ 			const characters = Array.from(label);
+ 			const stagger = introStaggerMs(characters.length);
+ 			const shownLabel = introducing ? (0, react_jsx_runtime.jsx)("span", {
 @@ -2273,6 +2275,85 @@ window.__ModuleLoader__.load({
  		function AgentPresetSection({ useAgentPresetSection, load, view, closeView, makeDefault, startCreatorDraft, close: closeSettings, useDeveloperTools, t }) {
  			const state = useAgentPresetSection((value) => value);
@@ -159,7 +168,51 @@ index 96cd2e8..f583a2c 100644
  						const entry = builtIn ? null : creatorButton;
  						if (rows.length === 0 && entry === null) return null;
  						return (0, react_jsx_runtime.jsxs)("section", {
-@@ -2428,7 +2537,13 @@ window.__ModuleLoader__.load({
+@@ -2335,24 +2444,26 @@ window.__ModuleLoader__.load({
+ 									children: rows.map((row) => {
+ 										const display = presetDisplayText(row, t);
+ 										const help = presetGuide(row.id, builtIn ? "system" : "user");
+-										const selectionAction = row.broken !== void 0 ? t("brokenBadge") : t(row.isDefault ? "inUse" : "setDefault");
++										const managedPreset = globalThis.__DSH_DESKTOP_UI__?.newSessionPreset;
++										const isDefault = managedPreset === void 0 ? row.isDefault : row.id === managedPreset;
++										const selectionAction = row.broken !== void 0 ? t("brokenBadge") : isDefault ? t("inUse") : managedPreset === void 0 ? t("setDefault") : display.name;
+ 										return (0, react_jsx_runtime.jsxs)("li", {
+ 											"data-agent-preset-id": row.id,
+ 											className: [
+ 												AgentPresetSection_module_css_default.card,
+ 												row.broken === void 0 ? void 0 : AgentPresetSection_module_css_default.cardBroken,
+-												row.isDefault ? AgentPresetSection_module_css_default.cardActive : void 0
++												isDefault ? AgentPresetSection_module_css_default.cardActive : void 0
+ 											].filter(Boolean).join(" "),
+ 											children: [(0, react_jsx_runtime.jsxs)("button", {
+ 												type: "button",
+ 												className: AgentPresetSection_module_css_default.cardMain,
+-												"aria-pressed": row.isDefault,
+-												disabled: row.isDefault || row.broken === void 0 && state.saving,
++												"aria-pressed": isDefault,
++												disabled: managedPreset !== void 0 || isDefault || row.broken === void 0 && state.saving,
+ 												"aria-disabled": row.broken !== void 0,
+-												"aria-label": `${selectionAction}: ${display.name}`,
++												"aria-label": managedPreset === void 0 || isDefault ? `${selectionAction}: ${display.name}` : display.name,
+ 												title: selectionAction,
+ 												onClick: () => {
+-													if (row.broken === void 0) makeDefault(row.id);
++													if (managedPreset === void 0 && row.broken === void 0) makeDefault(row.id);
+ 												},
+ 												children: [
+ 													(0, react_jsx_runtime.jsxs)("span", {
+@@ -2374,8 +2485,8 @@ window.__ModuleLoader__.load({
+ 																	})]
+ 																}),
+ 																(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Tag, {
+-																	tone: row.isDefault ? "solid" : "outline",
+-																	children: row.isDefault ? t("inUse") : t(builtIn ? "builtInGroup" : "customGroup")
++																	tone: isDefault ? "solid" : "outline",
++																	children: isDefault ? t("inUse") : t(builtIn ? "builtInGroup" : "customGroup")
+ 																})
+ 															]
+ 														}), (0, react_jsx_runtime.jsx)("code", {
+@@ -2428,7 +2539,13 @@ window.__ModuleLoader__.load({
  														view(row.id);
  													},
  													children: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconBrowseOutlineRegular, {})
@@ -174,7 +227,7 @@ index 96cd2e8..f583a2c 100644
  											})]
  										}, row.id);
  									})
-@@ -2445,6 +2560,34 @@ window.__ModuleLoader__.load({
+@@ -2445,6 +2562,34 @@ window.__ModuleLoader__.load({
  							setGuide(null);
  						}
  					}),

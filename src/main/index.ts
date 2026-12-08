@@ -39,6 +39,7 @@ import {
 import { HarnessShell } from './harness-shell'
 import { backendService, setBackendIpcGuard } from './backend-service'
 import { PIPELINE_DEFAULT_PORT, PIPELINE_PORT_DECISION_BUDGET_MS } from './backend-service-helpers'
+import { registerOfficialDouyinSearch } from './official-douyin-search'
 import { registerWorkbenchWriteTokenIpc, workbenchWriteToken } from './workbench-token'
 import { HARNESS_SHELL_URL, HARNESS_BOOT_DOCUMENT_CHANNEL, HARNESS_BOOT_CHANNEL, HARNESS_BOOT_FAILED_CHANNEL, isHarnessShellUrl, isHarnessBootPage } from '../shared/harness-boot'
 import {
@@ -4088,6 +4089,7 @@ if (isDaemonLaunch(process.env, process.platform)) {
     workbenchWriteToken()
     setBackendIpcGuard(assertTrustedMainWindowEvent)
     registerWorkbenchWriteTokenIpc(assertTrustedMainWindowEvent)
+    registerOfficialDouyinSearch(assertTrustedMainWindowEvent, () => harnessLocale() === 'zh')
     app.whenReady().then(async () => {
       // 采集后端不依赖 Harness 启动完成，尽早并行拉起，避免被 boot 阻塞。
       void backendService.start().catch((error: unknown) => {

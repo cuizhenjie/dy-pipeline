@@ -28,7 +28,6 @@ export const TOOL_NAMES = Object.freeze([
   'douyin_soyoung_catalog',
   'douyin_soyoung_parse',
   'douyin_soyoung_seed',
-  'douyin_redfox_search',
   'douyin_media_download',
   'douyin_med_studio',
 ])

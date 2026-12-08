@@ -1,6 +1,9 @@
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
 import { loadConfig } from "./config.mjs";
 import { openDb } from "./db.mjs";
 import { CollectorClient } from "./collector.mjs";
+import { preferAvailableCollector } from "./douyinSession.mjs";
 import { Runner } from "./runner.mjs";
 import { BitableSync } from "./syncBitable.mjs";
 import { createPay } from "./pay/aichashou.mjs";
@@ -8,9 +11,8 @@ import { startServer } from "./server.mjs";
 import { startScheduler } from "./scheduler.mjs";
 import { acquireWorkerLock } from "./workerLock.mjs";
 import { SoyoungService } from "./soyoungService.mjs";
-import { RedfoxClient } from "./redfoxClient.mjs";
 import { DownloadService } from "./downloadService.mjs";
-import { MedAiStudio } from "./medAiStudio.mjs";
+import { createWorkbenchSettings } from "./workbenchSettings.mjs";
 import { computeBuildId } from "./buildInfo.mjs";
 import { CollectorSupervisor, isCollectorAutoStartEnabled, resolveDdrLaunch } from "./collectorSupervisor.mjs";
 
@@ -33,18 +35,27 @@ const buildId = computeBuildId(projectRoot);
 
 const releaseLock = acquireWorkerLock(config.dataDir);
 process.once("exit", releaseLock);
+const settings = createWorkbenchSettings(config);
 const db = openDb(config.dataDir);
 const interrupted = db.recoverInterruptedJobs();
+// Reports are published only after all their evidence files have been generated.
+// Interrupted jobs retain their history, but their unfinished evidence is not used by any report.
+const abandoned = db.db.prepare("SELECT id FROM video_breakdowns WHERE status='failed' AND report IS NULL AND error='拆解因服务重启而中断，请重新提交。'").all();
+for (const { id } of abandoned) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) continue;
+  await rm(path.join(config.dataDir, 'breakdowns', id), { recursive: true, force: true })
+    .catch(err => log.warn('[breakdowns] 无法清理中断任务目录', id, err.code));
+}
 if (interrupted) log.warn(`[pipeline] 已标记 ${interrupted} 个遗留任务为中断，请检查后手动重试。`);
 const collector = new CollectorClient(config.collector);
+const selectedCollector = await preferAvailableCollector(config.collector.baseUrl);
+collector.selectEndpoint(selectedCollector);
 const bitableSync = new BitableSync(config, db, log);
 await bitableSync.init();
-const redfoxClient = new RedfoxClient({ config, db });
-const runner = new Runner({ db, collector, config, bitableSync, redfox: redfoxClient, pay: createPay(config, log) });
+const runner = new Runner({ db, collector, config, bitableSync, pay: createPay(config, log) });
 const soyoungService = new SoyoungService({ db, runner, bitableSync });
 soyoungService.seedDefaults();
-const downloadService = new DownloadService({ db, config, collector, redfox: redfoxClient });
-const medAiStudio = new MedAiStudio({ db, soyoungService });
+const downloadService = new DownloadService({ db, config, collector });
 
 if (onceMode) {
   if (!["keyword-search", "link-import", "refresh"].includes(onceMode)) {
@@ -60,7 +71,7 @@ if (onceMode) {
   releaseLock();
 } else {
   let supervisor = null;
-  const server = startServer({ config, db, runner, bitableSync, soyoungService, redfoxClient, downloadService, medAiStudio, pay: createPay(config, log), log, buildId, startedAt, getSupervisor: () => supervisor });
+  const server = startServer({ config, db, runner, bitableSync, soyoungService, downloadService, settings, pay: createPay(config, log), log, buildId, startedAt, getSupervisor: () => supervisor });
   const scheduler = config.schedule.enabled ? startScheduler({ config, runner, bitableSync, log }) : null;
   if (config.schedule.enabled) log.log("[schedule] 已启用定时采集。");
   else log.log("[schedule] 未启用（config.schedule.enabled = true 开启每日自动采集）");
@@ -68,8 +79,8 @@ if (onceMode) {
   // 采集器托管：管道是 DDR 的唯一生命周期宿主（launchd/桌面端只管管道）。
   if (isCollectorAutoStartEnabled(config, process.env)) {
     try {
-      const launch = resolveDdrLaunch({ config, env: process.env, projectRoot });
-      supervisor = new CollectorSupervisor({ launch, baseUrl: config.collector.baseUrl, projectRoot, log });
+      const launch = selectedCollector === config.collector.baseUrl ? resolveDdrLaunch({ config, env: process.env, projectRoot }) : null;
+      supervisor = new CollectorSupervisor({ launch, baseUrl: selectedCollector, projectRoot, log });
       await supervisor.start();
     } catch (error) {
       log.warn(`[collector] 采集器托管未启用：${error?.message ?? error}`);
@@ -85,7 +96,7 @@ if (onceMode) {
     const baseline = buildId;
     const hasActiveJobs = () => {
       try {
-        const row = db.db.prepare("SELECT COUNT(*) AS n FROM collect_jobs WHERE status IN ('queued','running','pausing','terminating')").get();
+        const row = db.db.prepare("SELECT (SELECT count(*) FROM collect_jobs WHERE status IN ('queued','running','pausing','terminating')) + (SELECT count(*) FROM video_breakdowns WHERE status IN ('queued','downloading','analyzing')) + (SELECT count(*) FROM media_downloads WHERE status IN ('queued','running')) AS n").get();
         return (row?.n ?? 0) > 0;
       } catch { return true; } // 查询失败按有任务处理，宁可不重启
     };
@@ -93,7 +104,7 @@ if (onceMode) {
       let current;
       try { current = computeBuildId(projectRoot); } catch { return; }
       if (current === baseline) return;
-      if (hasActiveJobs()) return; // 任务进行中：下个周期再查
+      if (server.hasActiveTransfers() || hasActiveJobs()) return; // 任务进行中：下个周期再查
       log.log("[pipeline] 检测到代码更新，且无进行中的任务，自动重启以加载新代码");
       clearInterval(restartTimer);
       void shutdown();
@@ -106,13 +117,14 @@ if (onceMode) {
     if (shuttingDown) return;
     shuttingDown = true;
     scheduler?.stop();
-    server.close();
+    const creativeIdle = server.stopCreativeWork();
+    const transfersFinished = new Promise(resolve => server.close(resolve));
     // No new queued work is sent during shutdown. The active operation can persist
     // its result; interrupted rows are recovered explicitly on the next start.
     runner.pause("shutdown");
     const deadline = setTimeout(() => process.exit(0), 30_000);
     deadline.unref();
-    await runner.idle();
+    await Promise.all([runner.idle(), downloadService.idle(), creativeIdle, transfersFinished]);
     // 管道退出前带走自己托管的采集器（最长等 8 秒，30 秒总期限不变）。
     await Promise.race([
       supervisor?.stop() ?? Promise.resolve(),

@@ -11,7 +11,7 @@ async function fixture(icons, run) {
     await Promise.all(['scripts', 'build', path.relative(root, dist)].map(dir => mkdir(path.join(root, dir), { recursive: true })))
     const script = path.join(root, 'scripts/install-brand-assets.mjs')
     await writeFile(script, await readFile(new URL('../scripts/install-brand-assets.mjs', import.meta.url)))
-    for (const name of ['icon.png', 'logo-light.png', 'logo-dark.png']) await writeFile(path.join(root, 'build', name), 'test-icon')
+    for (const name of ['icon.png', 'logo-light.png', 'logo-dark.png', 'mark-3cool.png', 'startup-3cool.png']) await writeFile(path.join(root, 'build', name), name)
     await writeFile(path.join(dist, 'index.html'), '<link rel="icon" href="./favicon.svg" />')
     await writeFile(path.join(dist, 'manifest.webmanifest'), JSON.stringify({ name: 'Harness', icons }))
     await run({ dist, execute: () => execFileSync(process.execPath, [script], { encoding: 'utf8', stdio: 'pipe' }) })
@@ -37,7 +37,10 @@ describe('brand assets installation across Harness versions', () => {
       expect(JSON.parse(first).icons).toEqual([
         { src: '/dsh-desktop-logo.png', sizes: '1254x1254', type: 'image/png', purpose: 'any' }, custom
       ])
-      expect(await readFile(path.join(dist, 'dsh-desktop-logo.png'), 'utf8')).toBe('test-icon')
+      expect(await readFile(path.join(dist, 'dsh-desktop-logo.png'), 'utf8')).toBe('icon.png')
+      for (const name of ['mark-3cool.png', 'startup-3cool.png']) {
+        expect(await readFile(path.join(dist, 'assets', name), 'utf8')).toBe(name)
+      }
       execute()
       expect(await readFile(file, 'utf8')).toBe(first)
     })

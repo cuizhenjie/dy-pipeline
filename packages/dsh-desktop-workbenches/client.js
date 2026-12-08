@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react')
     const { Service } = require('@deepseek-ai/cordis')
-    const { Switch, Toast } = require('@deepseek-ai/dsh-client-ui-primitives')
+    const { Switch, Toast, closeTopModal } = require('@deepseek-ai/dsh-client-ui-primitives')
     const h = React.createElement
     const DOWNLOAD_NS = 'dsh-desktop-workbenches.download'
     const downloadCopy = {
@@ -1309,7 +1309,8 @@ window.__ModuleLoader__.load({
         let sessionId
         let bound = false
         try {
-          sessionId = await this.ctx.sessions.create({ workspaceId })
+          const agentPreset = globalThis.__DSH_DESKTOP_UI__?.newSessionPreset
+          sessionId = await this.ctx.sessions.create(agentPreset ? { workspaceId, agentPreset } : { workspaceId })
           pending.sessionId = sessionId
           bound = await this.bindOwnedSession(owner, sessionId, ticket, signal)
           return { sessionId, bound }
@@ -1751,6 +1752,8 @@ window.__ModuleLoader__.load({
       if (!enabled || !wide) return null
       const disabled = !ready || pending > 0 || service.blocked
       const pinned = state.pinned.map((id) => catalog.find((item) => item.id === id)).filter((item) => item && state.added.includes(item.id) && service.catalog.has(item.id) && service.activationFor(item) !== 'off').map(displayEntry)
+      const showHome = globalThis.__DSH_DESKTOP_UI__?.showWorkbenchHome !== false
+      if (!showHome && pinned.length === 0) return null
       const active = state.active && pinned.find((item) => item.id === state.active)
       const chooseNative = () => {
         setOpen(false)
@@ -1823,7 +1826,7 @@ window.__ModuleLoader__.load({
         clearDrag()
       }
       return h('nav', { className: 'dshWb dshWbSidebarSwitcher', 'data-dsh-workbench-switcher': '', 'data-selected': marketSelected || (activePanelId == null && !!active) ? 'true' : undefined, 'aria-label': tr('工作台导航'), onBlur: (event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }, onKeyDown: (event) => { if (event.key === 'Escape' && open) { setOpen(false); event.currentTarget.querySelector('.dshWbModeSwitch')?.focus() } } },
-        h('button', { type: 'button', className: 'dshWbWorkbenchHome', title: tr('工作台主页'), 'aria-label': tr('打开工作台主页'), 'aria-current': marketSelected ? 'page' : undefined, onClick: () => { setOpen(false); service.showMarket() } },
+        showHome && h('button', { type: 'button', className: 'dshWbWorkbenchHome', title: tr('工作台主页'), 'aria-label': tr('打开工作台主页'), 'aria-current': marketSelected ? 'page' : undefined, onClick: () => { setOpen(false); service.showMarket() } },
           h(MarketIcon, { name: 'market', size: 16 }), h('span', null, tr('工作台'))),
         switcherHint && h('div', { className: 'dshWbSwitcherHint', role: 'status' }, h('span', null, tr('在此切换会话与不同工作台')), h('button', { type: 'button', onClick: () => service.dismissSwitcherHint() }, tr('知道了'))),
         pinned.length > 0
@@ -2608,8 +2611,11 @@ ${ACCEPTANCE_READING}先确认要公开的仓库和内容，不得公开密钥�
       function WorkbenchEnableSetting() {
         React.useLayoutEffect(ensureStyles)
         const enabled = React.useSyncExternalStore(workbenchPreference.subscribe.bind(workbenchPreference), workbenchPreference.getSnapshot.bind(workbenchPreference))
-      useHostLocale()
-      return h('div', { className: 'dshWbSetting' }, h('div', { className: 'dshWbSettingText' }, h('strong', null, tr('启用工作台功能')), h('small', null, tr('开启后可使用工作台市场和已安装的工作台；关闭后所有工作台不加载，不影响已保存的会话和数据。'))),
+        useHostLocale()
+        return h('div', { className: 'dshWbSetting' }, h('div', { className: 'dshWbSettingText' }, h('strong', null, tr('启用工作台功能')), h('small', null, tr('开启后可使用工作台市场和已安装的工作台；关闭后所有工作台不加载，不影响已保存的会话和数据。'))),
+          enabled && globalThis.__DSH_DESKTOP_UI__?.showWorkbenchHome === false && h(Button, {
+            onClick: () => { closeTopModal(document); service.showMarket() }
+          }, tr('工作台市场')),
           h(Switch, { checked: enabled, onChange: (next) => service.setEnabled(next), label: tr('启用工作台功能') }))
       }
       ctx.slots.inject('settings.general.item', () => ctx.slots.register({ name: 'settings.general.item', id: 'desktop-workbench-enable', order: 34 }, WorkbenchEnableSetting))

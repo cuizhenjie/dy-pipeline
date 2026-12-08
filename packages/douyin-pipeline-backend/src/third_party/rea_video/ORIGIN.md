@@ -1,0 +1,3 @@
+Vendored from [JuneYaooo/rea-video](https://github.com/JuneYaooo/rea-video/tree/91d39dc9ae6bf71c47efb78e4e6013633eca8c7f), revision 91d39dc9ae6bf71c47efb78e4e6013633eca8c7f, under the accompanying Apache-2.0 LICENSE and NOTICE.
+
+DSH adaptations (2026-12-07) restrict media inputs to local containers, select the first picture and audio tracks, cap decoded frames and PCM duration, preserve the final VFR frame, align sound to picture timestamps, and batch the FFT. The bundled packaging functions accept a local OCR reader supplied by DSH. The host calls the upstream shot detector, transition classifier, timed text styling, sticker detection and spectral audio analysis.

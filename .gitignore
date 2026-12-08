@@ -50,3 +50,8 @@ docs/mobile-connection-latency.zh.md
 
 # Harness web runtime home used by platform deploy (scripts/deploy/run.sh)
 .dsh-home/
+
+# local agent hook state
+.mimosa/
+.v2c/
+.video_agent/
