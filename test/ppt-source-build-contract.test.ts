@@ -10,6 +10,22 @@ const generatedPatterns = [
   'packages/ppt-runtime/artifacts.json'
 ]
 
+function packageCommandPreparesRuntime(
+  scripts: Record<string, string>,
+  name: string,
+  seen = new Set<string>()
+): boolean {
+  if (seen.has(name)) return false
+  seen.add(name)
+  const command = scripts[name]
+  if (command === undefined) return false
+  if (command.includes('npm run build')) return true
+  return [...command.matchAll(/npm run (package:[\w:-]+)/g)].some(match => {
+    const target = match[1]
+    return target !== undefined && packageCommandPreparesRuntime(scripts, target, seen)
+  })
+}
+
 describe('PPT source build contract', () => {
   it('does not track self-built packages, templates, previews, or hash manifests', () => {
     const tracked = execFileSync('git', ['ls-files', ...generatedPatterns], {
@@ -37,8 +53,12 @@ describe('PPT source build contract', () => {
         expect(steps.indexOf('npm run ppt:build')).toBeLessThan(steps.length - 1)
       }
     }
+    // Each package script must run `npm run build` itself, or delegate to another
+    // package:* script that does. `package:win:3cool:cn` only injects the Aliyun
+    // mirror environment and then runs `package:win:3cool`, which still prepares PPT.
+    // A wrapper that skips that delegation fails here.
     for (const name of Object.keys(manifest.scripts).filter(name => name.startsWith('package:'))) {
-      expect(manifest.scripts[name]).toContain('npm run build')
+      expect(packageCommandPreparesRuntime(manifest.scripts, name), name).toBe(true)
     }
   })
 

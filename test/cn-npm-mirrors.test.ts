@@ -74,6 +74,7 @@ describe('China npm mirrors for 3COOL Windows packaging', () => {
       scripts: Record<string, string>
     }
     expect(packageJson.scripts['package:win:3cool']).not.toContain('use-cn-npm-mirrors')
+    expect(packageJson.scripts['package:win:3cool']).toContain('npm run build')
     expect(packageJson.scripts['package:win:3cool']).toContain('electron-builder.3cool.cjs')
     expect(packageJson.scripts['package:win:3cool:cn']).toBe(
       'node scripts/use-cn-npm-mirrors.mjs -- npm run package:win:3cool'
