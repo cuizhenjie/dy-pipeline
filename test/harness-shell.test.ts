@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -66,6 +66,16 @@ afterEach(async () => {
 })
 
 describe('packaged Harness shell', () => {
+  it.each(['mark-3cool.png', 'startup-3cool.png'])('serves the installed %s on the shell origin before backend readiness', async name => {
+    const installed = new HarnessShell({ frontendRoot: join(import.meta.dirname, '../node_modules/@deepseek-ai/dsh-web-frontend/dist') })
+    const asset = await installed.handle(new Request(new URL('/assets/' + name, HARNESS_SHELL_URL)))
+    expect(asset.status).toBe(200)
+    expect(asset.headers.get('content-type')).toBe('image/png')
+    const bytes = Buffer.from(await asset.arrayBuffer())
+    expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+    expect(bytes).toEqual(await readFile(join(import.meta.dirname, '../build', name)))
+  })
+
   it('authenticates native sockets only for the owned backend and shell origin, then revokes them on reset', async () => {
     const host = await backend()
     const url = host.origin.replace('http:', 'ws:') + '/api/gateway'

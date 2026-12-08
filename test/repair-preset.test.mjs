@@ -37,6 +37,19 @@ describe('bundled desktop repair mode', () => {
     expect(dispose).toHaveBeenCalledOnce()
   })
 
+  it('publishes normal-profile presentation choices before the UI modules load', async () => {
+    const on = vi.fn()
+    const ctx = { on, inject: vi.fn(), agentPresets: { register: async () => () => {} }, effect: vi.fn() }
+    await apply(ctx, { newSessionPreset: 'cordis', showWorkbenchHome: false })
+    expect(on).toHaveBeenCalledWith('webserver/index-inject', expect.any(Function))
+    const rows = []
+    on.mock.calls[0][1](rows)
+    expect(rows).toEqual([{ kind: 'global', name: '__DSH_DESKTOP_UI__', value: { newSessionPreset: 'cordis', showWorkbenchHome: false } }])
+    on.mockClear()
+    await apply(ctx)
+    expect(on).not.toHaveBeenCalled()
+  })
+
   it('does not pretend registration succeeded if the Harness cannot register the mode', async () => {
     await expect(apply({ inject: vi.fn(), agentPresets: { register: async () => { throw new Error('missing tool') } } })).rejects.toThrow('missing tool')
   })

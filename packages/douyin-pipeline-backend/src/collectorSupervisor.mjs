@@ -10,6 +10,7 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
+import { isDdrHealth } from "./collector.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -140,27 +141,32 @@ export class CollectorSupervisor {
   }
 
   async #probe() {
+    this.portConflict = false;
     try {
-      const response = await fetch(new URL("/v1/health", this.baseUrl), { signal: AbortSignal.timeout(this.opts.probeTimeoutMs) });
-      if (!response.ok) return false;
+      const response = await fetch(new URL("/v1/health", this.baseUrl), { redirect: "manual", signal: AbortSignal.timeout(this.opts.probeTimeoutMs) });
       const body = await response.json().catch(() => null);
-      return body == null || body.ok !== false;
+      this.portConflict = !response.ok || !isDdrHealth(body);
+      return !this.portConflict;
     } catch { return false; }
   }
 
   async start() {
     if (this.stopped || this.mode === "managed" || this.mode === "external" || this.mode === "starting") return this.status();
-    if (!this.launch) {
-      this.mode = "not_configured";
-      this.lastError = "未找到可启动的采集器";
-      return this.status();
-    }
     this.mode = "starting";
     const external = await this.#probe();
     if (external) {
       this.mode = "external";
       this.healthy = true;
       this.log.log(`[collector] 检测到已有采集器在 ${this.baseUrl} 运行，管道不重复拉起（外部模式）`);
+    } else if (this.portConflict) {
+      this.mode = "failed";
+      this.lastError = "配置的端口已由其他服务占用，未返回采集助手健康状态。";
+      this.hint = "请检查桌面后端的采集器地址后重启。";
+      return this.status();
+    } else if (!this.launch) {
+      this.mode = "not_configured";
+      this.lastError = "未找到可启动的采集器";
+      return this.status();
     } else {
       this.log.log(`[collector] ${this.baseUrl} 无采集器，托管启动：${this.launch.command} ${this.launch.args.join(" ")}（cwd=${this.launch.cwd ?? process.cwd()}）`);
       await this.#spawnChild();
@@ -284,6 +290,7 @@ export class CollectorSupervisor {
       this.healthySince = null;
       this.failures += 1;
       this.lastError = `采集器 /v1/health 连续 ${this.failures} 次探活失败`;
+      if (this.mode === "external" && !this.launch) return;
       if (this.mode === "external") {
         if (this.failures >= this.opts.failThreshold) {
           this.log.warn(`[collector] 外部采集器连续 ${this.failures} 次探活失败，切换为管道托管模式`);

@@ -38,6 +38,7 @@ import {
 } from 'electron'
 import { HarnessShell } from './harness-shell'
 import { backendService } from './backend-service'
+import { registerOfficialDouyinSearch } from './official-douyin-search'
 import { registerWorkbenchWriteTokenIpc, workbenchWriteToken } from './workbench-token'
 import { HARNESS_SHELL_URL, HARNESS_BOOT_DOCUMENT_CHANNEL, HARNESS_BOOT_CHANNEL, HARNESS_BOOT_FAILED_CHANNEL, isHarnessShellUrl, isHarnessBootPage } from '../shared/harness-boot'
 import {
@@ -4085,6 +4086,7 @@ if (isDaemonLaunch(process.env, process.platform)) {
     // 写令牌先于任何窗口与插件宿主就绪：env 给插件宿主校验，IPC 给页面下发。
     workbenchWriteToken()
     registerWorkbenchWriteTokenIpc()
+    registerOfficialDouyinSearch(assertTrustedMainWindowEvent, () => harnessLocale() === 'zh')
     app.whenReady().then(async () => {
       // 采集后端不依赖 Harness 启动完成，尽早并行拉起，避免被 boot 阻塞。
       void backendService.start().catch((error: unknown) => {

@@ -55,7 +55,7 @@ const port = Number(process.argv[2]);
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'application/json' });
   if (req.url.startsWith('/v1/kill')) { res.end('{"ok":true}'); setTimeout(() => process.exit(1), 30); return; }
-  res.end('{"ok":true}');
+  res.end('{"ok":true,"version":1}');
 });
 server.listen(port, '127.0.0.1');
 process.on('SIGTERM', () => process.exit(0));

@@ -34,11 +34,5 @@
     "refreshEveryHours": 4,
     "timeZone": "Asia/Shanghai"
   },
-  "redfox": {
-    "enabled": false,
-    "apiKey": "",
-    "baseUrl": "https://redfox.hk",
-    "fallbackOnCollectorOffline": false
-  },
   "server": { "port": 4770 }
 }

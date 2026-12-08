@@ -2,19 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { runInNewContext } from 'node:vm'
 import { createHandler } from '../lib/index.js'
 import { Badge, Reason, EmptyState, Field, StatCard, TaskItemLabel, formatTimestamp, CommentCard, beginBusy, setDisabled } from '../dashboard/components.js'
 import { commentsExportFileName, commentsExportUrl, importStatusLabel, mappingOptions, statusLabel, writebackFieldAllowed } from '../dashboard/exchange.js'
-import { renderReport, explainCode } from '../dashboard/report-view.js'
+import { renderReport, explainCode, escapeHtml } from '../dashboard/report-view.js'
+import { createMaterialLibrary } from '../dashboard/material-library.js'
 import { matchReport, reportHash } from '../dashboard/router.js'
 import { buildReportHtml } from '../lib/report-export.js'
 import { snapshot } from './fixture.mjs'
 
 const source = path => readFile(new URL(`../dashboard/${path}`, import.meta.url), 'utf8')
 // 随包的界面文件（lib/index.js 静态白名单去掉根路径）；其中 modules 是页面之间的 ES 模块。
-const shipped = ['app.js', 'exchange.js', 'med-studio.js', 'components.js', 'report-view.js', 'router.js', 'styles.css', 'report.css',
+const shipped = ['explore-host.js', 'explore/index.html', 'explore/explore.js', 'explore/explore.css', 'app.js', 'exchange.js', 'med-studio.js', 'studio-workflow.js', 'material-library.js', 'video-breakdown.js', 'work-analysis.js', 'breakdown-storyboard.js', 'clone-plan.js', 'settings.js', 'douyin-session.js', 'components.js', 'report-view.js', 'router.js', 'styles.css', 'report.css', 'creative.css', 'work-analysis.css',
   'fonts/dm-sans-latin.woff2', 'fonts/martian-mono-latin.woff2', 'fonts/lustria-latin.woff2']
-const modules = ['app.js', 'exchange.js', 'med-studio.js', 'components.js', 'report-view.js', 'router.js']
+const modules = ['explore-host.js', 'app.js', 'exchange.js', 'med-studio.js', 'studio-workflow.js', 'material-library.js', 'video-breakdown.js', 'work-analysis.js', 'breakdown-storyboard.js', 'clone-plan.js', 'settings.js', 'douyin-session.js', 'components.js', 'report-view.js', 'router.js']
 
 // 起一个只服务静态文件的工作台：任何转发到管道的请求都算失败。
 async function serve(t) {
@@ -52,15 +54,53 @@ test('workbench ships only whitelisted local files and its policy allows no inli
   assert.equal(workbench.upstreamCalls, 0)
 })
 
-test('works search owns the keywords and the standalone keyword page is gone', async t => {
+test('作品导入页只挂载链接表单，工作台启动时只绑定现存表单', async () => {
+  const [html, app] = await Promise.all([source('index.html'), source('app.js')])
+  const view = html.split('<section id="view-matrix"')[1].split('</section>')[0]
+  assert.deepEqual(Array.from(view.matchAll(/<form id="([^"]+)"/g), match => match[1]), ['import-form'])
+  assert.match(view, /<textarea name="links"/)
+  assert.doesNotMatch(view, /刷新已入库作品|提交刷新任务/)
+  assert.doesNotMatch(app, /\$\('refresh-form'\)/)
+  const actions = app.split('/* ---------- 表单与页面动作 ---------- */')[1].split("$('report-form')")[0]
+  const form = new EventTarget()
+  form.elements = { links: { value: ' https://v.douyin.com/first/ \n\n 第二个作品 https://v.douyin.com/second/ ' } }
+  const calls = []
+  const queued = { jobId: 'link-job' }
+  let submission
+  let task
+  runInNewContext(actions, {
+    $: id => { assert.equal(id, 'import-form'); return form },
+    withBusy: (_button, perform) => { task = perform() },
+    request: async (path, options) => { calls.push([path, options.method, Array.from(options.body.links)]); return queued },
+    submitted: result => { submission = result },
+  })
+  form.dispatchEvent(new Event('submit', { cancelable: true }))
+  await task
+  assert.deepEqual(calls, [['/jobs/link-import', 'POST', ['https://v.douyin.com/first/', '第二个作品 https://v.douyin.com/second/']]])
+  assert.equal(submission, queued)
+  form.elements.links.value = '  \n'
+  form.dispatchEvent(new Event('submit', { cancelable: true }))
+  await assert.rejects(task, /请先输入作品链接/)
+  assert.equal(calls.length, 1)
+})
+
+test('工作台保留作品导入，百科只显示分页词库和批量操作', async () => {
+  const html = await source('index.html')
+  assert.match(html, /<small>AI助手<\/small>/)
+  assert.match(html, /id="soyoung-title">医美百科词库</)
+  for (const id of ['view-matrix', 'view-settings', 'soyoung-filter', 'soyoung-select-all', 'soyoung-pagination']) assert.ok(html.includes(`id="${id}"`), id)
+  for (const removed of ['view-imports', 'href="#imports"', 'soyoung-parse-form', 'soyoung.com/itemk']) assert.ok(!html.includes(removed), removed)
+})
+
+test('works search mounts the packaged Explore workspace and drops the old local keyword forms', async t => {
   const workbench = await serve(t)
   const [html, app, reportView] = await Promise.all(['/', '/app.js', '/report-view.js'].map(path => fetch(workbench.origin + path).then(response => response.text())))
   assert.match(html, /id="works-title">作品搜索</)
   assert.match(html, /id="matrix-title">作品导入</)
-  assert.match(html, /默认显示全部来源/)
+  assert.match(html, /id="explore-panel"/)
   assert.match(html, /<option value="all" selected>全部<\/option>/)
   for (const id of ['work-search', 'search-keyword', 'search-collect', 'collect-save', 'keyword-form', 'keyword-rows', 'search-enabled', 'library-filter', 'library-rows'])
-    assert.ok(html.includes(`id="${id}"`), id)
+    assert.ok(!html.includes(`id="${id}"`), id)
   for (const gone of ['id="view-keywords"', 'data-view="keywords"', 'data-works-tab"', 'id="works-monitor-pane"', 'id="sync-works-data"', '监控列表', '内部素人矩阵'])
     assert.ok(!html.includes(gone), gone)
   assert.match(app, /matrix: '作品导入'/)
@@ -71,13 +111,65 @@ test('works search owns the keywords and the standalone keyword page is gone', a
   }
 })
 
+test('洞察首项作品列表独立查询本地作品，任务关联不改写采集搜索', async () => {
+  const [html, app] = await Promise.all([source('index.html'), source('app.js')])
+  const insightNav = html.split('<ul class="nav-list" aria-labelledby="nav-group-insight">')[1].split('</ul>')[0]
+  assert.deepEqual([...insightNav.matchAll(/data-view="([^"]+)"/g)].map(match => match[1]), ['worklist', 'accounts', 'comments', 'reports'])
+  const view = html.split('<section id="view-worklist"')[1].split('</section>')[0]
+  for (const field of ['caption', 'keyword', 'account', 'url', 'source', 'sort', 'since', 'until']) assert.ok(view.includes(`name="${field}"`), field)
+  assert.ok(view.includes('value="all" selected') && view.includes('id="worklist-pagination"'))
+  assert.doesNotMatch(view, /采集此词|采集全部启用词|id="keyword-form"/)
+  assert.match(app, /case 'worklist': return loadWorkResults\('worklist'\)/)
+  assert.match(app, /case 'works': return douyinSession\.refresh\(\)/)
+  const linkAction = app.split('if (target.dataset.jobWorks) {')[1].split("return navigate('worklist')")[0]
+  assert.match(linkAction, /workPages\.worklist\.form/)
+  assert.doesNotMatch(linkAction, /setSearch|loadKeywords|\/jobs\//)
+})
+
+test('洞察作品列表保留已提交的筛选，忽略过时响应并在删除末页后回到有效页', async () => {
+  const app = await source('app.js')
+  const controller = app.slice(app.indexOf('async function loadWorkResults('), app.indexOf('for (const [view, page] of Object.entries(workPages))'))
+  const workPages = Object.fromEntries(['worklist'].map(view => [view, { scope: view, filters: {}, form: {}, total: 0, offset: 0, revision: 0 }]))
+  const state = { view: 'worklist', stopped: false }
+  const nodes = new Map(), pending = []
+  const node = id => { if (!nodes.has(id)) nodes.set(id, {}); return nodes.get(id) }
+  const { loadWorkResults, submitWorkFilters } = runInNewContext(controller + '\n;({ loadWorkResults, submitWorkFilters })', {
+    state, workPages, workPageSize: 30, URLSearchParams, $: node, num: String,
+    data: form => ({ ...form }), validateRange() {}, bindPager() {}, renderPager: () => '',
+    Table: (target, value) => { target.rows = value }, workRow: row => row.aweme_id,
+    rowEmpty: () => '', emptyWorkMessage: () => '', reportError: error => { throw error },
+    request: url => new Promise(resolve => pending.push({ query: new URL(url, 'http://localhost').searchParams, resolve })),
+  })
+  workPages.worklist.form.source = 'internal'
+  const list = submitWorkFilters('worklist')
+  const [listRequest] = pending.splice(0)
+  assert.deepEqual([listRequest.query.get('source'), listRequest.query.get('caption')], ['internal', null])
+  listRequest.resolve({ works: [{ aweme_id: '1' }], total: 31 }); await list
+  assert.equal(node('worklist-rows').rows, '1')
+  assert.equal(node('works-rows').rows, undefined)
+  workPages.worklist.offset = 30
+  workPages.worklist.form.caption = '尚未提交的输入'
+  const stale = loadWorkResults('worklist')
+  const latest = loadWorkResults('worklist')
+  const [staleRequest, lastPage] = pending.splice(0)
+  assert.equal(lastPage.query.get('offset'), '30')
+  assert.equal(lastPage.query.get('caption'), null)
+  lastPage.resolve({ works: [], total: 30 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].query.get('offset'), '0')
+  pending[0].resolve({ works: [{ aweme_id: '仍在库' }], total: 30 }); await latest
+  staleRequest.resolve({ works: [{ aweme_id: '已被删除' }], total: 31 }); await stale
+  assert.equal(node('worklist-rows').rows, '仍在库')
+})
+
 test('address fragments reach views only by exact match against a fixed table', async () => {
   const [app, html] = await Promise.all([source('app.js'), source('index.html')])
   // 解析函数依赖地址栏，单独拿出来执行：路由表和解析逻辑都是纯函数，不碰 DOM。
   const start = app.indexOf('const routes = Object.freeze(')
   const parseHash = new Function('location', `${app.slice(start, app.indexOf('function showView('))}\nreturn parseHash()`)
   // 报告片段只表达「打开一份报告」的意图，后面的内容原样留给 openReport 去清单里匹配。
-  const views = { '': 'overview', '#overview': 'overview', '#works': 'works', '#keywords': 'works', '#report': 'reports', '#report/': 'reports', '#report/abc': 'report', '#report//': 'report', '#report/<img src=x>': 'report' }
+  const views = { '#worklist': 'worklist', '#materials': 'materials', '#breakdowns': 'breakdowns', '': 'overview', '#overview': 'overview', '#works': 'works', '#keywords': 'works', '#report': 'reports', '#report/': 'reports', '#report/abc': 'report', '#report//': 'report', '#report/<img src=x>': 'report' }
   for (const [hash, view] of Object.entries(views)) assert.deepEqual(parseHash({ hash }), { view }, hash)
   // 不在表里的片段一律不切换：大小写、查询串、编码、对象原型上的名字都不例外。
   for (const hash of ['#Report/abc', '#works?x=1', '#%77orks', '#reportx', '#report?x=1', '#constructor', '#__proto__', '#toString']) assert.equal(parseHash({ hash }), null, hash)
@@ -132,7 +224,7 @@ test('workbench markup keeps navigation, numeric columns and row checkboxes acce
   for (const [, id] of html.matchAll(/<ul class="nav-list" aria-labelledby="([^"]+)"/g)) assert.ok(html.includes(`id="${id}"`), id)
   const tableOf = view => { const section = html.slice(html.indexOf(`<section id="view-${view}"`)); return section.slice(0, section.indexOf('</table>')) }
   // 列多的表用固定布局；纯数字列右对齐并使用等宽数字。
-  for (const [view, marker] of [['tasks', 'class="col-counts num"'], ['works', 'class="col-metrics num"'], ['soyoung', 'table-fixed soyoung-table']])
+  for (const [view, marker] of [['tasks', 'class="col-counts num"'], ['worklist', 'class="col-metrics num"'], ['soyoung', 'table-fixed soyoung-table']])
     assert.ok(tableOf(view).includes(marker), `${view}: ${marker}`)
   assert.match(tableOf('accounts'), /<th class="num">粉丝<\/th><th class="num">作品数<\/th><th class="num">点赞 \/ 评论 \/ 分享<\/th>/)
   assert.match(css, /\.num \{ text-align: right; font-variant-numeric: tabular-nums lining-nums; \}/)
@@ -148,7 +240,8 @@ test('workbench markup keeps navigation, numeric columns and row checkboxes acce
   // 每页最多一个实心主按钮；破坏性操作只用红色描边，不与实心主按钮叠加。
   for (const section of html.split('<section id="view-').slice(1)) {
     const view = section.slice(0, section.indexOf('"'))
-    assert.ok((section.match(/class="button primary"/g) || []).length <= 1, view)
+    const body = section.slice(0, section.indexOf('</section>'))
+    assert.ok((body.match(/class="button primary"/g) || []).length <= 1, view)
   }
   assert.ok(html.includes('class="button primary"') && html.includes('class="button danger"'))
   assert.ok(!/class="[^"]*\bprimary\b[^"]*\bdanger\b|class="[^"]*\bdanger\b[^"]*\bprimary\b/.test(html))
@@ -329,7 +422,7 @@ test('采集后端启停入口只在有 preload 桥时出现，停止走确认�
   assert.match(app, /await backendBridge\.stop\(\)/)
   assert.match(app, /await backendBridge\.setEnabled\(true\)/)
   // 轮询与手动刷新都带出后端状态，顶栏结构默认隐藏。
-  assert.match(app, /const reload = async \(\) => \{ await loadBackendControls\(\); await loadHealth\(\); await loadView\(\) \}/)
+  assert.match(app, /const reload = async \(\) => \{ void douyinSession\.refresh\(\); await loadBackendControls\(\); await loadHealth\(\); await loadView\(\) \}/)
   assert.match(app, /await loadBackendControls\(\); await loadHealth\(\)/)
   assert.match(html, /id="backend-controls"[^>]*hidden/)
   assert.match(html, /id="backend-state-badge"/)
@@ -337,10 +430,10 @@ test('采集后端启停入口只在有 preload 桥时出现，停止走确认�
   assert.match(html, /id="backend-start"/)
 })
 
-test('任务页 3 秒轮询、其他视图 10 秒，跑完一轮再排下一次', async () => {
+test('任务页、处理中拆解与登录等待时 3 秒轮询、其他视图 10 秒，跑完一轮再排下一次', async () => {
   const app = await source('app.js')
   // 任务页看的是进行中的任务：暂停/恢复的过渡状态最多 3 秒可见，其他视图维持 10 秒省电。
-  assert.match(app, /state\.view === 'tasks' \? 3_000 : 10_000/)
+  assert.match(app, /state\.view === 'tasks' \|\| \(state\.view === 'breakdowns' && breakdowns\.isActive\(\)\) \|\| douyinSession\.isPending\(\) \? 3_000 : 10_000/)
   // 自排程（跑完再排，不叠加）：页面隐藏时由 poll 自身的守卫短路。
   assert.match(app, /void poll\(\)\.finally\(schedulePoll\)/)
   assert.match(app, /clearTimeout\(timer\)/)
@@ -367,4 +460,74 @@ test('提示条 10 秒自动消失，主容器不再把横幅行拉伸到半屏'
   // .app-main 是 flex:1 占满全高的 grid：默认 align-content:stretch 会把可见横幅行拉到半屏
   // （2026-12-07 用户截图实测），必须显式 start。
   assert.match(css, /\.app-main \{[^}]*align-content: start/)
+})
+
+
+
+test('作品下载后归入素材库：作品行显示归入状态，归入后按钮变「在素材库」', async () => {
+  const app = await source('app.js')
+  const block = app.slice(app.indexOf('// 作品 → 素材库的归入状态'), app.indexOf('function emptyWorkMessage('))
+  assert.ok(block.includes('DOWNLOAD_STATE'), '归入状态表已随包')
+  const scope = runInNewContext(block + '\n({ downloadStateTag, workRow })', {
+    esc: escapeHtml,
+    time: () => '2026-12-07 00:00:00',
+    num: value => String(value ?? '未获取'),
+    safeWorkUrl: url => url,
+    sourceName: () => '来源未知',
+  })
+  assert.match(scope.downloadStateTag({ download: { status: 'queued' } }), /class="tag tag-info">素材排队中</)
+  assert.match(scope.downloadStateTag({ download: { status: 'running' } }), /素材下载中/)
+  assert.match(scope.downloadStateTag({ download: { status: 'completed', file_path: '/tmp/a.mp4' } }), /class="tag tag-ok">已归入素材库</)
+  assert.match(scope.downloadStateTag({ download: { status: 'completed', file_path: null } }), /class="tag tag-bad">素材文件缺失</)
+  assert.match(scope.downloadStateTag({ download: { status: 'completed', file_path: '/tmp/a.mp4', available: false } }), /class="tag tag-bad">素材文件缺失</)
+  assert.match(scope.downloadStateTag({ download: { status: 'failed' } }), /class="tag tag-bad">素材下载失败</)
+  assert.equal(scope.downloadStateTag({}), '')
+  const filed = scope.workRow({ aweme_id: '123', caption: '标题', keywords: ['医美'], download: { status: 'completed', file_path: '/tmp/a.mp4' } }, 'worklist')
+  assert.match(filed, /已归入素材库/)
+  assert.match(filed, /data-material-focus="123"/)
+  assert.doesNotMatch(filed, /data-download-work/)
+  const pending = scope.workRow({ aweme_id: '456', keywords: [] }, 'worklist')
+  assert.match(pending, /data-download-work="456"/)
+  assert.doesNotMatch(pending, /data-material-focus/)
+  const lost = scope.workRow({ aweme_id: '789', keywords: [], download: { status: 'completed', file_path: '/tmp/b.mp4', available: false } }, 'worklist')
+  assert.match(lost, /素材文件缺失/)
+  assert.match(lost, /data-download-work="789"/)
+  assert.doesNotMatch(lost, /data-material-focus/)
+})
+
+test('素材库按作品 ID 聚焦：筛选词写回搜索框并定位到那条素材', async () => {
+  const ids = ['material-items', 'material-pager', 'material-filters', 'material-detail-dialog', 'material-download-dialog',
+    'view-materials', 'material-add', 'material-download-close', 'material-detail-close', 'material-download-form',
+    'material-download-error', 'material-detail', 'material-count']
+  const elements = new Map()
+  for (const id of ids) {
+    elements.set(id, {
+      id, innerHTML: '', textContent: '', value: '', hidden: true, open: false,
+      addEventListener() {}, removeEventListener() {}, setAttribute() {}, getAttribute: () => null,
+      querySelector: () => null, querySelectorAll: () => [], replaceChildren() {}, reset() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0 }),
+      closest: () => null, focus() {},
+    })
+  }
+  const filters = elements.get('material-filters')
+  filters.elements = { q: { value: '' }, kind: { value: 'image' }, status: { value: 'completed' } }
+  const previous = globalThis.document
+  globalThis.document = { getElementById: id => elements.get(id) ?? null, activeElement: null }
+  try {
+    const calls = []
+    const library = createMaterialLibrary({
+      request: async path => { calls.push(path); return { total: 1, items: [{ download_id: 'd1', work_id: '7349107860237864201', file_name: '7349107860237864201-抖音视频.mp4', title: '归入的视频', kind: 'video', status: 'completed', available: true, bytes: 10, created_at: '2026-12-07T00:00:00.000Z' }] } },
+      withBusy: (_button, perform) => perform(),
+      announce() {}, reportError() {}, openConfirm() {}, api: '/douyin-pipeline/api',
+    })
+    await library.focusWork('7349107860237864201')
+    assert.equal(filters.elements.q.value, '7349107860237864201')
+    assert.equal(filters.elements.kind.value, 'all')
+    assert.equal(filters.elements.status.value, 'all')
+    assert.deepEqual(calls, ['/materials?q=7349107860237864201&offset=0&limit=24'])
+    assert.match(elements.get('material-items').innerHTML, /归入的视频/)
+    assert.match(elements.get('material-items').innerHTML, /<video /)
+  } finally {
+    globalThis.document = previous
+  }
 })

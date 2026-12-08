@@ -22,7 +22,6 @@ const DEFAULTS = {
     pushBatchSize: 100, pullKeywordsMinutes: 5,
   },
   schedule: { enabled: false, keywordSearchAt: ["09:30"], refreshEveryHours: 4, timeZone: "Asia/Shanghai" },
-  redfox: { enabled: false, apiKey: "", baseUrl: "https://redfox.hk", fallbackOnCollectorOffline: false },
   server: { port: 4770 },
   dataDir: path.join(projectRoot, "data"),
 };
@@ -42,7 +41,7 @@ export function loadConfig() {
     }
     return out;
   };
-  const config = merge(DEFAULTS, raw);
+  const config = merge(structuredClone(DEFAULTS), raw);
   config.dataDir = path.resolve(path.dirname(configPath), process.env.PIPELINE_DATA_DIR || raw.dataDir || config.dataDir);
   if (process.env.PIPELINE_COLLECTOR_URL) config.collector.baseUrl = process.env.PIPELINE_COLLECTOR_URL;
   const collectorUrl = new URL(config.collector.baseUrl);
@@ -59,7 +58,7 @@ export function loadConfig() {
     throw new Error("collector.autoStart 需要布尔值（默认 true，false 关闭管道托管采集器）");
   }
   if (config.collector.ddrHome != null && (typeof config.collector.ddrHome !== "string" || !config.collector.ddrHome.trim())) {
-    throw new Error("collector.ddrHome 需要非空字符串（DDR 源码目录，需包含 collector/server.mjs）");
+    throw new Error("collector.ddrHome 需要非空字符串（采集助手源码目录，需包含 collector/server.mjs）");
   }
   if (config.collector.launch != null) {
     const launch = config.collector.launch;
@@ -76,13 +75,6 @@ export function loadConfig() {
   if (!Number.isFinite(config.filters.publishedWithinDays) || config.filters.publishedWithinDays <= 0
     || !Number.isFinite(config.filters.minDiggCount) || config.filters.minDiggCount < 0) throw new Error("筛选阈值无效");
   new Intl.DateTimeFormat("en", { timeZone: config.schedule.timeZone }).format();
-  if (config.redfox?.baseUrl) {
-    const redfoxUrl = new URL(config.redfox.baseUrl);
-    if (!["https:", "http:"].includes(redfoxUrl.protocol) || redfoxUrl.username || redfoxUrl.password) {
-      throw new Error("redfox.baseUrl 无效");
-    }
-    config.redfox.baseUrl = redfoxUrl.origin;
-  }
   mkdirSync(config.dataDir, { recursive: true });
   mkdirSync(path.join(config.dataDir, "raw"), { recursive: true });
   return { config, configPath, projectRoot };

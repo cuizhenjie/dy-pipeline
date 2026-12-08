@@ -69,6 +69,9 @@ export function renderPager({ offset, total, pageSize, scope }) {
 }
 export function explainCode(code) {
   const reasons = {
+    douyin_signed_out: '工作台抖音账号已退出，请先登录',
+    collector_unavailable: '本机采集器未连接，请启动或连接采集器后重试',
+    request_failed: '采集请求未完成，请检查采集器连接并查看任务详情', collection_failed: '采集失败，请查看任务详情中的技术错误和说明',
     job_terminated: '任务按请求终止，此项未继续采集，已采数据保留', job_paused: '任务按请求暂停，此项等待恢复后继续采集',
     paused: '任务已按请求暂停，可恢复继续', pausing: '正在等待当前请求安全暂停', terminated: '任务已按请求终止，已采数据保留', terminating: '正在等待当前请求安全终止', interrupted: '任务已中断，可恢复继续',
     verification_required: '平台要求人工验证', login_required: '登录已失效，请重新登录', not_paired: '采集器需要重新配对',

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { TOOLS } from './tools.js'
 import { requestPipeline, requestPipelineRaw } from './pipeline.js'
@@ -13,6 +14,20 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/exchange.js', ['exchange.js', 'text/javascript']],
   ['/med-studio.js', ['med-studio.js', 'text/javascript']], ['/components.js', ['components.js', 'text/javascript']],
   ['/report-view.js', ['report-view.js', 'text/javascript']], ['/router.js', ['router.js', 'text/javascript']],
+  ['/studio-workflow.js', ['studio-workflow.js', 'text/javascript']],
+  ['/douyin-session.js', ['douyin-session.js', 'text/javascript']],
+  ['/explore-host.js', ['explore-host.js', 'text/javascript']],
+  ['/explore/index.html', ['explore/index.html', 'text/html']],
+  ['/explore/explore.js', ['explore/explore.js', 'text/javascript']],
+  ['/explore/explore.css', ['explore/explore.css', 'text/css']],
+  ['/settings.js', ['settings.js', 'text/javascript']],
+  ['/material-library.js', ['material-library.js', 'text/javascript']],
+  ['/video-breakdown.js', ['video-breakdown.js', 'text/javascript']],
+  ['/work-analysis.js', ['work-analysis.js', 'text/javascript']],
+  ['/breakdown-storyboard.js', ['breakdown-storyboard.js', 'text/javascript']],
+  ['/clone-plan.js', ['clone-plan.js', 'text/javascript']],
+  ['/work-analysis.css', ['work-analysis.css', 'text/css']],
+  ['/creative.css', ['creative.css', 'text/css']],
   ['/styles.css', ['styles.css', 'text/css']],
   ['/report.css', ['report.css', 'text/css']],
   // 界面字体随包自托管（SIL OFL 1.1，许可见 licenses/），不依赖任何外部字体服务
@@ -28,6 +43,14 @@ function upstreamTarget(path, params) {
   return search ? `${path}?${search}` : path
 }
 const routes = [
+  [/^\/explore\/request$/, ['POST'], []],
+  [/^\/materials$/, ['GET'], ['q','kind','status','limit','offset']],
+  [/^\/breakdowns$/, ['GET','POST'], ['limit','offset']],
+  [/^\/breakdowns\/[a-f0-9-]{36}$/, ['GET'], []],
+  [/^\/breakdowns\/[a-f0-9-]{36}\/clone$/, ['POST'], []],
+  [/^\/analysis$/, ['GET'], ['workId', 'breakdownId']],
+  [/^\/analysis\/compare$/, ['POST'], []],
+  [/^\/settings$/, ['GET', 'PATCH'], []],
   [/^\/integrations\/bitable\/status$/, ['GET'], []],
   [/^\/bitable\/schema$/, ['POST'], []],
   [/^\/imports$/, ['GET'], []],
@@ -46,6 +69,9 @@ const routes = [
   //   路由表按**顺序第一条匹配**，DELETE 单独一条会先命中 → 把 GET 请求打成 405（实测）。
   [/^\/works\/\d{1,30}\/comments(?:\.csv)?$/, ['GET', 'DELETE'], []],
   [/^\/health$/, ['GET'], []],
+  [/^\/douyin\/session$/, ['GET'], []],
+  [/^\/douyin\/session\/(login|logout|open)$/, ['POST'], []],
+  [/^\/jobs\/[a-zA-Z0-9_-]{1,128}\/retry$/, ['POST'], []],
   [/^\/keywords$/, ['GET', 'POST'], []],
   [/^\/keywords\/\d{1,20}$/, ['PATCH', 'DELETE'], []],
   [/^\/jobs$/, ['GET'], ['limit']],
@@ -58,9 +84,8 @@ const routes = [
   [/^\/reports$/, ['GET', 'POST'], []],
   // 报告库历史删除：只删本机固定快照，不影响作品/评论等采集数据。
   [/^\/reports\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
-  [/^\/soyoung\/items$/, ['GET'], ['kind', 'category', 'q', 'limit']],
+  [/^\/soyoung\/items$/, ['GET'], ['kind', 'category', 'q', 'limit', 'offset']],
   [/^\/soyoung\/(parse|seed-keywords)$/, ['POST'], []],
-  [/^\/redfox\/search$/, ['POST'], []],
   [/^\/downloads$/, ['GET', 'POST'], ['workId', 'limit']],
   [/^\/downloads\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
   [/^\/studio\/blueprints$/, ['GET'], ['kind', 'workId', 'limit']],
@@ -130,25 +155,33 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
       const url = new URL(req.url, `http://${req.headers.host}`)
       const rest = url.pathname === BASE ? '/' : url.pathname.startsWith(BASE + '/') ? url.pathname.slice(BASE.length) : null
       if (rest === null) throw fail('未找到', 404)
-      const downloadFile = rest.match(/^\/api\/downloads\/([a-zA-Z0-9_-]{1,128})\/file$/)
-      if (downloadFile) {
-        if (req.method !== 'GET' || url.search) throw fail('下载请求无效', 405)
+      const binary = /^\/api\/(?:downloads\/[a-zA-Z0-9_-]{1,128}\/(?:file|preview)|breakdowns\/[a-f0-9-]{36}\/(?:assets\/[A-Za-z0-9_-]+\.jpg|clone\.fcpxml|VIDEO\.md))$/.test(rest)
+      const exploreMedia = /^\/api\/explore\/v1\/downloads\/[a-f0-9-]{36}\/(file|stream)$/.test(rest)
+      if (binary || exploreMedia) {
+        const query = url.searchParams
+        if (exploreMedia && [...query].some(([key,value]) => query.getAll(key).length !== 1 ||
+            (rest.endsWith('/file') ? key !== 'index' || !/^\d{1,3}$/.test(value)
+              : key === 'key' ? value !== 'local' : key !== 'live' || !/^\d{1,3}$/.test(value)))) throw fail('媒体请求参数无效', 400)
+        if ((exploreMedia ? req.method !== 'GET' : !['GET','HEAD'].includes(req.method)) || (!exploreMedia && url.search)) throw fail('文件请求无效', 405)
         const abort = new AbortController()
         const stop = () => { if (!res.writableEnded) abort.abort() }
         res.once('close', stop)
         try {
-          const fileResult = await requestRaw('GET', `/downloads/${downloadFile[1]}/file`, { signal: abort.signal })
-          if (fileResult.status !== 200) {
-            return respond(res, fileResult.status, fileResult.bytes.toString('utf8'))
-          }
-          res.writeHead(200, {
-            'content-type': fileResult.contentType || 'application/octet-stream',
-            ...(fileResult.contentDisposition ? { 'content-disposition': fileResult.contentDisposition } : {}),
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-            'referrer-policy': 'no-referrer',
+          const range = req.headers.range
+          if (range && (typeof range !== 'string' || range.length > 80)) throw fail('范围请求无效', 416)
+          const file = await requestRaw(req.method, upstreamTarget(rest.slice(4), query), { signal: abort.signal, stream: true, range })
+          res.writeHead(file.status, {
+            'content-type': file.contentType || 'application/octet-stream',
+            ...(file.contentDisposition ? { 'content-disposition': file.contentDisposition } : {}),
+            ...(file.contentLength != null ? { 'content-length': file.contentLength } : {}),
+            ...(file.contentRange ? { 'content-range': file.contentRange } : {}),
+            ...(file.acceptRanges ? { 'accept-ranges': file.acceptRanges } : {}),
+            'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'", 'referrer-policy': 'no-referrer',
           })
-          return res.end(fileResult.bytes)
+          if (req.method === 'HEAD' || !file.stream) return res.end(file.bytes)
+          await pipeline(file.stream, res)
+          return
         } finally { res.off('close', stop) }
       }
       const reportExport = rest.match(/^\/api\/reports\/([a-zA-Z0-9_-]{1,128})\/export\.html$/)
@@ -189,7 +222,7 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
               'content-disposition': result.contentDisposition || 'attachment; filename="douyin-data.csv"',
             })
           }
-          const result = await requestUpstream(req.method, target, body, { signal: abort.signal })
+          const result = await requestUpstream(req.method, target, body, { signal: abort.signal, ...(path === '/explore/request' ? { timeoutMs: 180000 } : {}) })
           return respond(res, result.status, result.text, csv && result.status === 200 ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
             csv && result.status === 200 ? { 'content-disposition': 'attachment; filename="douyin-data.csv"' } : {})
         } finally { res.off('close', stop) }
@@ -211,9 +244,12 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
         'cache-control': 'no-store, must-revalidate',
         // 页面没有内联脚本、内联样式块，也不写 style 属性：脚本和样式只来自上面白名单里的随包文件，
         // 所以不需要放行任何内联内容（nonce 与 style-src-attr 'unsafe-inline' 都不开）。
-        'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'`,
+        'content-security-policy': rest === '/explore/index.html'
+          ? "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob: https://*.douyinpic.com https://*.byteimg.com https://*.douyincdn.com https://*.douyinvod.com https://*.bytedance.com https://*.bytedance.net https://*.amemv.com https://*.pstatp.com; media-src 'self' blob: https://*.douyinvod.com https://*.douyincdn.com; font-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+          : `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'`,
       })
     } catch (error) {
+      if (res.headersSent) { if (!res.writableEnded) res.destroy(); return }
       if (!res.destroyed && !res.writableEnded) json(res, error.status || 502, { error: error.code || 'request_failed', message: error.message || '请求失败' })
     }
   }
@@ -225,7 +261,7 @@ export function bundledSkills() {
     ['douyin-interaction-review', '从已入库数据创建固定内容复盘快照，查看互动与采集完整性，导出离线交互 HTML。'],
     ['hook-lab', '医美爆款短视频黄金3秒钩子解剖、评论痛点提取与脚本叙事结构逆向拆解（对标 SkillHub hook-lab）。'],
     ['med-topic-radar', '基于新氧医美百科(soyoung.com/itemk)项目图谱与抖音热门互动数据生成高转化医美自媒体热点选题。'],
-    ['douyin-media-dl', '通过本机 DDR 或可选 RedFox 双模采集抖音热门作品并异步下载无水印视频/图文素材到本地。'],
+    ['douyin-media-dl', '通过本机采集助手采集抖音作品并异步下载无水印视频/图文素材到本地。'],
     ['med-clone-studio', '结合医美三大IP人设（医生/美学顾问/求美日志）生成爆款结构合规克隆分镜脚本与医疗违禁词自检。'],
   ]
   return definitions.map(([skillName, description]) => {

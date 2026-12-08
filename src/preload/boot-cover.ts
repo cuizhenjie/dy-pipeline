@@ -3,8 +3,8 @@ import { isHarnessBootPage } from '../shared/harness-boot'
 export const BOOT_COVER_ID = 'dsh-desktop-boot-cover'
 export const BOOT_COVER_STYLE_ID = 'dsh-desktop-boot-cover-style'
 export const BOOT_COVER_STALL_MS = 20_000
-/** Same files splash.html loads, served by the desktop protocol so the Harness origin can paint them. */
-export const BOOT_COVER_MARK_URL = 'dsh-desktop://desktop/startup-3cool.png'
+/** The Harness image policy allows its own assets before the runtime connects. */
+export const BOOT_COVER_MARK_URL = '/assets/startup-3cool.png'
 
 const BACKGROUND = '#0b1114'
 const MARK_WIDTH_PX = 280

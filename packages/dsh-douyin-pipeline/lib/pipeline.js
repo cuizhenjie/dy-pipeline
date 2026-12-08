@@ -62,31 +62,65 @@ export function ensureCsvBom(bytes) {
   return text.startsWith('\ufeff') ? text : '\ufeff' + text
 }
 
+// Only time out while waiting for the upstream. A paused local player can stay backpressured.
+function readMediaStream(body, deadline, timeoutMs) {
+  if (!body) return null
+  const reader = body.getReader()
+  return new ReadableStream({
+    async pull(controller) {
+      const timer = setTimeout(() => {
+        const error = new DOMException('Media stream stalled', 'TimeoutError')
+        deadline.abort(error)
+        controller.error(error)
+        void reader.cancel(error).catch(() => {})
+      }, timeoutMs)
+      timer.unref()
+      try {
+        const chunk = await reader.read()
+        if (chunk.done) controller.close()
+        else controller.enqueue(chunk.value)
+      } catch (error) {
+        controller.error(error)
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+    cancel: reason => reader.cancel(reason),
+  })
+}
+
 export async function requestPipelineRaw(method, path, options = {}) {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new PipelineError('无效管道路径', 400, 'invalid_path')
   const cfg = pluginConfig()
   const target = new URL(path, cfg.baseUrl)
   if (target.origin !== cfg.baseUrl) throw new PipelineError('无效管道来源', 400, 'invalid_origin')
-  const timeout = AbortSignal.timeout(options.timeoutMs || Math.max(cfg.timeoutMs, 180_000))
-  let response
+  const deadline = new AbortController()
+  const timeoutMs = options.timeoutMs || Math.max(cfg.timeoutMs, 180_000)
+  const timer = setTimeout(() => deadline.abort(new DOMException('timeout', 'TimeoutError')), timeoutMs)
+  timer.unref()
+  const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal
   try {
-    response = await fetch(target, {
-      method,
-      redirect: 'error',
-      headers: { ...(process.env.PIPELINE_API_TOKEN ? { Authorization: `Bearer ${process.env.PIPELINE_API_TOKEN}` } : {}) },
-      signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+    const response = await fetch(target, {
+      method, redirect: 'error', signal,
+      headers: { ...(options.range ? { Range: options.range } : {}), ...(process.env.PIPELINE_API_TOKEN ? { Authorization: `Bearer ${process.env.PIPELINE_API_TOKEN}` } : {}) },
     })
+    return {
+      status: response.status,
+      contentType: response.headers.get('content-type') || 'application/octet-stream',
+      contentDisposition: response.headers.get('content-disposition') || '',
+      contentLength: response.headers.get('content-length'),
+      contentRange: response.headers.get('content-range'),
+      acceptRanges: response.headers.get('accept-ranges'),
+      ...(options.stream ? { stream: readMediaStream(response.body, deadline, timeoutMs) } : { bytes: Buffer.from(await response.arrayBuffer()) }),
+    }
   } catch (error) {
     if (options.signal?.aborted) throw error
-    throw new PipelineError(error.name === 'TimeoutError'
+    throw new PipelineError(deadline.signal.aborted
       ? '媒体流读取超时，请重试。'
       : '无法连接本机采集管道，请检查采集服务状态后重试。')
-  }
-  return {
-    status: response.status,
-    contentType: response.headers.get('content-type') || 'application/octet-stream',
-    contentDisposition: response.headers.get('content-disposition') || '',
-    bytes: Buffer.from(await response.arrayBuffer()),
+  } finally {
+    // For streamed media the startup timeout ends at headers. Client cancellation still closes the upstream.
+    clearTimeout(timer)
   }
 }
 

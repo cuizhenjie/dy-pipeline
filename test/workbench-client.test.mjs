@@ -127,7 +127,7 @@ function interactiveMarket(service, tab = 'market', clipboard) {
   }
 }
 
-function sidebarSwitcher({ pinned = [], active = null, title = '工作台', workbenchId = 'writer' } = {}) {
+function sidebarSwitcher({ pinned = [], active = null, title = '工作台', workbenchId = 'writer', showWorkbenchHome = true } = {}) {
   let renderSidebar
   let stateIndex = 0
   const state = []
@@ -144,7 +144,7 @@ function sidebarSwitcher({ pinned = [], active = null, title = '工作台', work
     useLayoutEffect: effect => { layoutEffects.push(effect) },
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot()
   }
-  const sandbox = { window: { sessionStorage, localStorage: clientWindow.localStorage, __ModuleLoader__: { load({ factory }) {
+  const sandbox = { __DSH_DESKTOP_UI__: { showWorkbenchHome }, window: { sessionStorage, localStorage: clientWindow.localStorage, __ModuleLoader__: { load({ factory }) {
     factory(name => name === 'react' ? react : name === '@deepseek-ai/cordis' ? { Service } : { Switch: () => null })
   } } }, document, setTimeout, clearTimeout, AbortController }
   vm.runInNewContext(code.replace('    function MetaItem(', '    globalThis.__testSidebarSwitcher = WorkbenchSidebarSwitcher\n    function MetaItem('), sandbox)
@@ -2372,6 +2372,14 @@ describe('workbench market screenshot and metadata display', () => {
     expect(ui.find(tree, node => node.props?.className === 'dshWbModeSwitch')).toHaveLength(0)
     expect(ui.find(tree, node => node.props?.className === 'dshWbWorkbenchHome')).toHaveLength(1)
     expect(code).not.toContain('.dshWbCurrentModeIcon{')
+  })
+
+  it('hides the desktop workbench home without hiding a pinned mode switch', () => {
+    expect(sidebarSwitcher({ showWorkbenchHome: false }).render()).toBeNull()
+    const ui = sidebarSwitcher({ pinned: ['writer'], showWorkbenchHome: false })
+    const nav = ui.render()
+    expect(ui.find(nav, node => node.props?.className === 'dshWbWorkbenchHome')).toHaveLength(0)
+    expect(ui.find(nav, node => node.props?.className === 'dshWbModeSwitch')).toHaveLength(1)
   })
 
   it('supports native handle drag and drop with insertion-edge feedback', () => {

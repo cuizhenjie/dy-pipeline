@@ -342,8 +342,8 @@ export class SoyoungService {
     return this.db.listSoyoungItems({ limit: 200 });
   }
 
-  list({ kind = 'all', category = 'all', q = '', limit = 100 } = {}) {
-    const items = this.db.listSoyoungItems({ kind, category, q, limit });
+  list(filters = {}) {
+    const items = this.db.listSoyoungItems(filters);
     return items.map(item => ({
       ...item,
       fission_keywords: buildFissionKeywords(item),
@@ -485,16 +485,25 @@ export class SoyoungService {
     if (this.bitableSync?.enabled?.()) {
       throw Object.assign(new Error('关键词由飞书管理，请在多维表格修改后同步'), { status: 409, code: 'keyword_source_managed' });
     }
+    if (autoSearch === true && this.db.isDouyinSignedOut()) {
+      throw Object.assign(new Error('工作台已退出抖音，请登录后再入库并搜索。'), { status: 409, code: 'douyin_signed_out' });
+    }
     const selectedSlugs = Array.isArray(slugs) ? slugs.map(String).filter(Boolean) : [];
     const extraWords = Array.isArray(customWords) ? customWords.map(s => String(s || '').trim()).filter(Boolean) : [];
-    const words = [];
-    for (const slug of selectedSlugs) {
-      const item = this.db.getSoyoungItem(slug);
-      if (!item) continue;
-      words.push(...buildFissionKeywords(item));
+    const groups = [...new Set(selectedSlugs)].map(slug => this.db.getSoyoungItem(slug))
+      .filter(Boolean).map(item => buildFissionKeywords(item));
+    if (extraWords.length) groups.push(extraWords);
+    // Distribute the batch budget across catalog selections before taking variants.
+    const selectedWords = new Set();
+    const longest = groups.reduce((max, group) => Math.max(max, group.length), 0);
+    for (let rank = 0; rank < longest && selectedWords.size < 50; rank++) {
+      for (const group of groups) {
+        const word = group[rank]?.trim();
+        if (word && word.length <= 100) selectedWords.add(word);
+        if (selectedWords.size === 50) break;
+      }
     }
-    words.push(...extraWords);
-    const uniqueWords = [...new Set(words.map(w => w.trim()).filter(w => w.length >= 1 && w.length <= 100))].slice(0, 50);
+    const uniqueWords = [...selectedWords];
     if (!uniqueWords.length) {
       throw Object.assign(new Error('请至少选择一个医美词条或输入自定义搜索词'), { status: 400, code: 'empty_keywords' });
     }

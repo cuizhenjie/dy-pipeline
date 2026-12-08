@@ -1,0 +1,532 @@
+import { createExchange } from './exchange.js?v=20261119d'
+import { createMedStudio } from './med-studio.js?v=20261204a'
+import { escapeHtml as esc, mountReport, safeWorkUrl, explainCode, renderPager, bindPager } from './report-view.js?v=20261119d'
+
+import { mountNavigation, mountCounter, mountReadingProgress, disposeIslands, disposeAllIslands } from './generated/rare-islands.js'
+import { taskItemWorkId, jobTimePoint, isJobControlCode, readJobOrMissing, JobControls, jobAvailableActions, jobConfirmation, createJobOperationGate, beginBusy, setDisabled, Badge, Reason, EmptyState, Table, Field, PageHeader, enhanceForms, StatCard, Modal, TaskItemLabel, formatTimestamp, CommentCard } from './generated/components.js'
+
+const $ = id => document.getElementById(id)
+const API = '/douyin-pipeline/api'
+const state = { view: 'overview', keywords: [], keywordMode: 'local', pageSize: 30, libraryOffset: 0, libraryTotal: 0, libraryRevision: 0, reportRevision: 0, dialogRevision: 0, reportDispose: null, requests: new Set(), stopped: false, pollBusy: false, overviewKey: null, commentWorkId: null, revisions: {} }
+const names = { overview: '概览', soyoung: '医美百科词库', keywords: '关键词发现', matrix: '作品导入', tasks: '采集任务', imports: '数据导入', accounts: '博主列表', comments: '评论列表', works: '作品库', studio: 'AI选题与拆解', reports: '报告库', report: '交互内容复盘' }
+const types = { keyword_search: '关键词搜索', link_import: '矩阵链接导入', refresh: '互动与评论刷新' }
+const statuses = { pausing: ['正在暂停','warn'], paused: ['已暂停','warn'], terminating: ['正在终止','warn'], terminated: ['已终止','neutral'], queued: ['排队中', 'neutral'], running: ['采集中', ''], success: ['已完成', ''], partial: ['部分采集', 'warn'], blocked: ['采集受阻', 'warn'], failed: ['失败', 'bad'], unknown: ['覆盖未知', 'neutral'], interrupted: ['已中断', 'warn'] }
+const ticket = key => (state.revisions[key] = (state.revisions[key] || 0) + 1)
+const current = (key, value) => !state.stopped && state.revisions[key] === value
+const sourceName = source => ({ internal: '内部矩阵', external: '外部发现', all: '全部作品' })[source] || '来源未知'
+const num = value => value == null ? '未获取' : Number(value).toLocaleString('zh-CN')
+const time = formatTimestamp
+const flagList = value => Array.isArray(value) ? value : typeof value === 'string' ? value.split(',').filter(Boolean) : []
+const badge = Badge
+const rowEmpty = (columns, text) => EmptyState(text, { columns })
+const detailModal = Modal($('detail-dialog'))
+const confirmModal = Modal($('confirm-dialog'))
+const jobModal = Modal($('job-confirm-dialog'))
+const jobCache = new Map(), jobGate = createJobOperationGate()
+let jobDetailId = null, jobIntent = null
+const exchange = createExchange({ request, withBusy, announce, reportError, showView, askConfirmComment })
+const medStudio = createMedStudio({ request, withBusy, announce, reportError, showView })
+
+function announce(message) { $('notice-text').textContent = message; $('notice').hidden = false }
+function reportError(error) {
+  if (error.name === 'AbortError' || state.stopped) return
+  $('error-text').textContent = error.message || '操作失败，请重试。'
+  $('error-banner').hidden = false
+}
+async function request(path, { method = 'GET', body } = {}) {
+  const controller = new AbortController()
+  state.requests.add(controller)
+  try {
+    const response = await fetch(API + path, {
+      method, credentials: 'same-origin', signal: controller.signal,
+      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-Douyin-Request': 'workbench' },
+      ...(method === 'GET' ? {} : { body: JSON.stringify(body || {}) }),
+    })
+    let result
+    try { result = await response.json() } catch { throw new Error('服务返回了无法识别的响应，请检查管道版本。') }
+    if (!response.ok) throw Object.assign(new Error((result.error || result.code) === 'global_collection_paused' ? '平台采集仍暂停：请先在采集器完成人工登录或验证，再解除全局暂停，然后恢复此任务。' : result.message || result.error || `请求失败（${response.status}）`), { status: response.status, code: result.error || result.code })
+    return result
+  } finally { state.requests.delete(controller) }
+}
+async function withBusy(button, fn) {
+  const release = beginBusy(button)
+  if (!release) return
+  try { await fn() } catch (error) { reportError(error) }
+  finally { release() }
+}
+
+function data(form) { return Object.fromEntries([...new FormData(form)].filter(([, value]) => String(value).trim() !== '').map(([key, value]) => [key, String(value).trim()])) }
+function query(values) { return new URLSearchParams(values).toString() }
+function exportLink(path) { return API + path }
+function validateRange(values) {
+  if (values.since && values.until && values.since > values.until) throw new Error('开始日期不能晚于截止日期。')
+}
+function showView(view, load = true) {
+  if (!names[view]) return
+  const previousView = state.view
+  if (previousView !== view) { state.overviewKey = null; const previous = $(`view-${previousView}`); if (previous) disposeIslands(previous) }
+  state.view = view
+  mountNavigation($('navigation-root'), view, showView)
+  document.querySelectorAll('.view').forEach(section => { section.hidden = section.id !== `view-${view}` })
+  document.querySelectorAll('[data-view]').forEach(button => button.dataset.view === (view === 'report' ? 'reports' : view) ? button.setAttribute('aria-current', 'page') : button.removeAttribute('aria-current'))
+  $('page-breadcrumb').textContent = `工作台 / ${names[view]}`
+  if (view !== 'report') { state.reportDispose?.(); state.reportDispose = null; $('report-stage').replaceChildren(); state.reportRevision++ }
+  if (load) loadView().catch(reportError)
+}
+async function loadView() {
+  if (['imports','accounts','comments'].includes(state.view)) return exchange.load(state.view)
+  if (state.view === 'soyoung') return medStudio.loadSoyoung()
+  if (state.view === 'studio') return medStudio.loadStudio()
+  if (state.view === 'overview') return loadOverview()
+  if (state.view === 'keywords') return loadKeywords()
+  if (state.view === 'tasks') return loadTasks()
+  if (state.view === 'works') return loadLibrary()
+  if (state.view === 'reports') return loadReports()
+  return loadHealth()
+}
+
+async function loadHealth() {
+  const result = await request('/health')
+  $('health-badge').textContent = result.collector === 'ok' ? '管道在线 · 采集器可达' : '管道在线 · 采集器不可达'
+  $('health-badge').className = 'badge' + (result.collector === 'ok' ? '' : ' warn')
+  $('paused-banner').hidden = !result.collection?.paused
+  $('pause-reason').textContent = result.collection?.reason ? explainCode(result.collection.reason) + '。人工处理后可解除本地暂停。' : '请在 DouyinDataReview 中完成登录或平台验证；解除本地暂停不会绕过平台验证，也不会自动提交新任务。'
+  if (result.keywordMode) state.keywordMode = result.keywordMode
+  return result
+}
+function renderJobRows(jobs, compact = false) {
+  for (const job of jobs) jobCache.set(job.job_id, job)
+  if (!jobs.length) return compact ? EmptyState('还没有采集任务。添加关键词或导入链接后，从这里查看进度。') : rowEmpty(5, '还没有采集任务。')
+  if (compact) return jobs.map(job => `<div class="job-row"><div><strong>${esc(types[job.type] || job.type)} · ${esc(job.target || '未指定目标')}</strong><p>${time(job.started_at)} · 入库 ${num(job.works_kept)} · 新评论 ${num(job.comments_collected)}</p></div><div>${badge(job.status)}</div></div>`).join('')
+  return jobs.map(job => `<tr><td><strong>${esc(types[job.type] || job.type)}</strong><small>${esc(job.target || '')}</small><small class="mono">${esc(job.job_id)}</small></td><td>${badge(job.status)}${flagList(job.incomplete_flags).map(flag => `<small>${Reason(flag)}</small>`).join('')}${job.error_code && !isJobControlCode(job.error_code) ? `<small>${Reason(job.error_code)}</small>` : ''}</td><td>${num(job.works_found)} / ${num(job.works_kept)} / ${num(job.comments_collected)}</td><td>${time(job.started_at)}<small>${jobTimePoint(job).label} ${jobTimePoint(job).value}</small></td><td><button data-job="${esc(job.job_id)}">详情</button>${JobControls(job, jobGate.has(job.job_id))}</td></tr>`).join('')
+}
+async function loadOverview() {
+  const revision = ticket('overview')
+  const [health, all, internal, external, recent] = await Promise.all([loadHealth(), request('/works?source=all&limit=1'), request('/works?source=internal&limit=1'), request('/works?source=external&limit=1'), request('/jobs?limit=5')])
+  const cards = [[all.total, '唯一作品', '同一作品只计一次'], [internal.total, '内部矩阵', '通过链接导入'], [external.total, '外部发现', '通过关键词搜索'], [health.keywords, '启用关键词', '采集任务的发现入口']]
+  if (state.view !== 'overview' || !current('overview', revision)) return
+  const metricKey = JSON.stringify(cards)
+  if (state.overviewKey !== metricKey) {
+  state.overviewKey = metricKey
+  disposeIslands($('overview-stats'))
+  $('overview-stats').innerHTML = cards.map(([value, label, description]) => StatCard({ value, label, description })).join('')
+  $('overview-stats').querySelectorAll('[data-metric]').forEach(node => mountCounter(node, Number(node.dataset.metric)))
+  }
+  $('overview-jobs').innerHTML = renderJobRows(recent.jobs || [], true)
+}
+async function loadKeywords() {
+  const revision = ticket('keywords')
+  const result = await request('/keywords')
+  if (!current('keywords', revision)) return
+  state.keywords = result.keywords || []
+  state.keywordMode = result.mode || state.keywordMode
+  const managed = state.keywordMode === 'bitable'
+  $('keyword-mode').innerHTML = managed ? '<strong>关键词由飞书多维表格管理</strong><p>请在飞书源表新增或启停，再同步到本机。改名需先禁用旧词并同步，再新增新词；删除前也应先禁用并同步，直接删除源行不会自动移除本地词。本地配置写入已关闭。</p>' : '<strong>本地关键词管理</strong><p>新增、改名和启停仅修改配置，不会立即发起采集。点击“采集”后才提交任务。</p>'
+  $('keyword-form').querySelectorAll('input,button').forEach(node => { node.disabled = managed })
+  Table($('keyword-rows'), state.keywords.length ? state.keywords.map(word => `<tr><td><strong>${esc(word.word)}</strong><small>#${word.id}</small></td><td>${badge(word.enabled ? 'enabled' : 'disabled')}<small>${word.enabled ? '下次批量搜索包含此词' : '已停用'}</small></td><td>${word.origin === 'bitable' ? '飞书多维表格' : '本地'}</td><td><div class="cell-actions"><button data-keyword-search="${word.id}">采集</button>${managed ? '' : `<button data-keyword-edit="${word.id}">修改</button><button data-keyword-toggle="${word.id}">${word.enabled ? '停用' : '启用'}</button><button data-keyword-delete="${word.id}">删除</button>`}</div></td></tr>`).join('') : rowEmpty(4, '还没有关键词。先添加“面部提升”等词条，再开始采集。'))
+}
+function resetKeyword() {
+  $('keyword-form').reset()
+  $('keyword-form').elements.id.value = ''
+  $('keyword-save').textContent = '添加关键词'
+  $('keyword-reset').hidden = true
+}
+async function loadTasks() {
+  const revision = ticket('tasks')
+  const { jobs } = await request('/jobs?limit=100')
+  if (!current('tasks', revision)) return
+  Table($('task-rows'), renderJobRows(jobs || []))
+}
+async function submitted(result) {
+  const ids = result.jobs?.map(job => job.jobId) || (result.jobId ? [result.jobId] : [])
+  announce(result.skipped || `已提交 ${ids.length} 个任务，后台排队执行。${ids.join(' · ')}`)
+  showView('tasks')
+  await loadHealth()
+}
+async function loadLibrary() {
+  const revision = ++state.libraryRevision
+  const values = data($('library-filter'))
+  validateRange(values)
+  // 关键词下拉：从管道拉启用词填充一次（服务端按命中词精确过滤）
+  if (!state.libraryKeywordsFilled) {
+    state.libraryKeywordsFilled = true
+    try {
+      const { keywords } = await request('/keywords')
+      const select = $('library-filter').elements.keyword
+      select.innerHTML = '<option value="">全部</option>' + keywords.filter(word => word.enabled).map(word => `<option value="${esc(word.word)}">${esc(word.word)}</option>`).join('')
+    } catch { /* 下拉填充失败不影响查询。 */ }
+  }
+  // 作品库默认展示全部来源；来源下拉允许切换查看外部发现或内部矩阵（同一作品可同时具备两种来源）
+  const search = new URLSearchParams({ source: values.source || 'all', ...values, limit: String(state.pageSize), offset: String(state.libraryOffset) }).toString()
+  const result = await request(`/works?${search}`)
+  if (revision !== state.libraryRevision) return
+  state.libraryTotal = result.total || 0
+  const works = result.works || []
+  $('library-summary').textContent = `匹配 ${num(state.libraryTotal)} 个作品 · 当前 ${works.length} 条`
+  $('library-pagination').innerHTML = renderPager({ offset: state.libraryOffset, total: state.libraryTotal, pageSize: state.pageSize, scope: 'library' })
+  bindPager($('library-pagination'), { onPage: page => withBusy($('library-pagination'), () => gotoPagerPage('library', page)) })
+  Table($('library-rows'), works.length ? works.map(work => {
+    const url = safeWorkUrl(work.url)
+    const keywords = work.keywords || (work.keyword ? [work.keyword] : [])
+    return `<tr><td class="cell-copy"><span class="mono">${esc(work.aweme_id)}</span><p>${esc(work.caption || '无文案')}</p><small>发布 ${time(work.published_at)}</small></td><td><strong>${esc(work.author_nickname || '未知昵称')}</strong><small>${work.douyin_id ? `@${esc(work.douyin_id)}` : '抖音号未获取'}</small></td><td><div class="tags">${keywords.map(word => `<span class="tag">${esc(word)}</span>`).join('')}</div></td><td>${num(work.digg_count)} / ${num(work.comment_count)} / ${num(work.share_count)} / ${num(work.collect_count)}</td><td>${time(work.published_at)}</td><td><div class="cell-actions"><button data-work-detail="${esc(work.aweme_id)}">详情</button><button data-hook-work="${esc(work.aweme_id)}">Hook拆解</button><button data-download-work="${esc(work.aweme_id)}">下载素材</button>${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">原作品 ↗</a>` : ''}<button data-del-work="${esc(work.aweme_id)}" data-work-title="${esc((work.caption || '').slice(0, 30))}">删除</button></div></td></tr>`
+  }).join('') : rowEmpty(6, '作品库为空。运行关键词搜索后，发现的作品会收录在这里。'))
+}
+$('library-filter').addEventListener('submit', event => { event.preventDefault(); state.libraryOffset = 0; withBusy(event.submitter, loadLibrary) })
+$('library-clear').addEventListener('click', () => { $('library-filter').reset(); state.libraryOffset = 0; loadLibrary() })
+// 分页条：渲染后用共享 bindPager 直连绑定；翻页统一走 gotoPagerPage。
+const pagerScopes = {
+  library: { size: () => state.pageSize, total: () => state.libraryTotal, offset: 'libraryOffset', reload: () => loadLibrary().catch(reportError) },
+}
+async function gotoPagerPage(scope, page) {
+  const cfg = pagerScopes[scope]
+  if (!cfg) return
+  const pages = Math.max(1, Math.ceil(cfg.total() / cfg.size()))
+  state[cfg.offset] = (Math.min(pages, Math.max(1, page)) - 1) * cfg.size()
+  await cfg.reload()
+}
+async function openWorkDetail(id) {
+  const revision = ++state.dialogRevision
+  openDetail('作品详情', '<div class="empty">正在读取作品数据…</div>')
+  const work = await request(`/works/${encodeURIComponent(id)}`)
+  if (revision !== state.dialogRevision) return
+  const url = safeWorkUrl(work.url)
+  const keywords = work.keywords || (work.keyword ? [work.keyword] : [])
+  const fields = [['作品 ID', work.aweme_id], ['标准链接', work.url || '未获取'], ['发布账号', `${work.douyin_id || '?'}（${work.author_nickname || '未知昵称'}）`], ['发布时间', time(work.published_at)], ['文案', work.caption || '无文案'], ['点赞 / 评论 / 分享 / 收藏', `${num(work.digg_count)} / ${num(work.comment_count)} / ${num(work.share_count)} / ${num(work.collect_count)}`], ['播放量', work.play_count ?? '未获取'], ['来源', (work.sources || []).map(sourceName).join(' + ') || sourceName(work.source)], ['命中关键词', keywords.join('、') || '无'], ['首次采集', time(work.first_collected_at)], ['最近更新', time(work.last_collected_at)], ['采集完整性', flagList(work.incomplete_flags).map(explainCode).join('；') || '完整']]
+  openDetail('作品详情', `<div class="comment-toolbar"><button data-comments="${esc(work.aweme_id)}">查看本地评论（${num(work.comment_count)}）</button>${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">原作品 ↗</a>` : ''}</div><dl class="detail-dl">${fields.map(([key, value]) => `<dt>${key}</dt><dd>${esc(String(value))}</dd>`).join('')}</dl>`)
+}
+function openDetail(title, body) {
+  $('detail-title').textContent = title
+  $('detail-body').innerHTML = body
+  detailModal.show()
+}
+async function loadJob(id, silent = false) {
+  jobDetailId = id
+  const focusedAction = silent ? document.activeElement?.dataset?.jobAction : null
+  const revision = ++state.dialogRevision
+  if (!silent) openDetail('任务详情', '<div class="empty">正在读取任务…</div>')
+  const job = await readJobOrMissing(request, id)
+  if (revision !== state.dialogRevision || jobDetailId !== id) return
+  if (!job) {
+    jobCache.delete(id); jobDetailId = null; state.dialogRevision++
+    detailModal.close(); $('detail-body').replaceChildren()
+    if (jobIntent?.id === id) { jobIntent = null; jobModal.setBusy(false); jobModal.close() }
+    syncJobControls(); announce('该任务已删除或不存在，已关闭过期详情。')
+    return
+  }
+  jobCache.set(id, job)
+  const fields = [['任务 ID', job.job_id], ['类型', types[job.type] || job.type], ['目标', job.target], ['状态', statuses[job.status]?.[0] || job.status], ['开始', time(job.started_at)], [jobTimePoint(job).label, jobTimePoint(job).value], [isJobControlCode(job.error_code) ? '控制说明' : '失败原因', job.error_code ? explainCode(job.error_code) : '无'], [isJobControlCode(job.error_code) ? '控制标记' : '技术错误码', job.error_code || '无'], ['不完整标记', flagList(job.incomplete_flags).map(explainCode).join('；') || '无记录'], ['说明', job.notes || '无']]
+  openDetail('任务详情', `${JobControls(job, jobGate.has(id))}<button data-job="${esc(id)}">刷新状态</button><p class="helper">恢复继续同一任务的未完成部分；平台验证暂停需先人工处理。暂停和终止请求可能需要等待当前采集安全停止。</p><dl class="detail-dl">${fields.map(([key, value]) => `<dt>${key}</dt><dd>${esc(value)}</dd>`).join('')}</dl>${job.items?.length ? `<h3>作品明细</h3><div class="table-wrap"><table><thead><tr><th>业务阶段 / 作品 ID</th><th>状态</th><th>不完整 / 错误</th></tr></thead><tbody>${job.items.map(item => `<tr><td><strong>${TaskItemLabel(item)}</strong><small>${esc(taskItemWorkId(item))}</small></td><td>${badge(item.status)}</td><td>${flagList(item.flags || item.incomplete_flags).map(Reason).join('；')}${(item.error || item.error_code) ? `<small>${esc(explainCode(item.error || item.error_code))}<small class="mono">${esc(item.error || item.error_code)}</small></small>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="helper">此任务尚无作品级明细。</p>'}`)
+  if (focusedAction) [...$('detail-body').querySelectorAll('[data-job-action]')].find(button => button.dataset.jobAction === focusedAction)?.focus()
+}
+async function loadComments(id) {
+  state.commentWorkId = id
+  jobDetailId = null
+  const revision = ++state.dialogRevision
+  openDetail('作品评论', '<div class="empty">正在读取本地评论…</div>')
+  const result = await request(`/works/${encodeURIComponent(id)}/comments`)
+  if (revision !== state.dialogRevision) return
+  const comments = result.comments || []
+  const children = new Map(), roots = [], known = new Set(comments.map(c => c.cid))
+  for (const comment of comments) {
+    if (!comment.parent_cid || !known.has(comment.parent_cid)) roots.push(comment)
+    else { if (!children.has(comment.parent_cid)) children.set(comment.parent_cid, []); children.get(comment.parent_cid).push(comment) }
+  }
+  const ordered = [], visited = new Set()
+  const visit = comment => { if (visited.has(comment.cid)) return; visited.add(comment.cid); ordered.push(comment); (children.get(comment.cid) || []).forEach(visit) }
+  roots.forEach(visit); comments.forEach(visit)
+  openDetail(`作品 ${id} 的评论`, `<div class="comment-toolbar"><span>本地已采 ${comments.length} 条，不代表平台全量</span><a class="button" href="${exportLink(`/works/${encodeURIComponent(id)}/comments.csv`)}" download>导出评论 CSV ↓</a><button type="button" class="danger" data-del-work-comments="${esc(id)}">清空本作品本地评论</button></div>${ordered.length ? ordered.map(comment => CommentCard(comment, known)).join('') : '<div class="empty">尚未采到评论。请检查采集任务和完整性说明。</div>'}`)
+  // 给每条评论注入删除按钮（CommentCard 是构建产物，不改它 → 在渲染后按顺序挂按钮）
+  const cards = $('detail-body').querySelectorAll('.comment-item')
+  ordered.forEach((comment, index) => {
+    const card = cards[index]
+    if (!card || !comment.cid) return
+    const actions = document.createElement('div')
+    actions.className = 'cell-actions'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'danger'
+    button.dataset.delComment = comment.cid
+    button.dataset.commentNick = comment.author_nickname || ''
+    button.dataset.commentBody = (comment.content || '').slice(0, 40)
+    button.textContent = '删除本地记录'
+    actions.appendChild(button)
+    card.appendChild(actions)
+  })
+}
+async function loadReports() {
+  const revision = ticket('reports')
+  const result = await request('/reports')
+  if (!current('reports', revision)) return
+  $('report-list').innerHTML = result.reports?.length ? result.reports.map(report => `<article class="report-card"><span class="snapshot-tag">固定快照</span><h2>${esc(report.title)}</h2><p>${sourceName(report.source || report.filters?.source || 'all')}</p><p>采集区间：${esc(report.since || report.filters?.since || '全部历史')} — ${esc(report.until || report.filters?.until || '快照时')}</p><p>创建于 ${time(report.createdAt)}</p><span class="mono">${esc(report.id)}</span><div class="card-actions"><button class="primary" data-report="${esc(report.id)}">打开互动复盘 →</button><a class="button" href="${exportLink(`/reports/${encodeURIComponent(report.id)}/export.html`)}" download>导出 HTML ↓</a><button class="danger" data-del-report="${esc(report.id)}" data-report-title="${esc(report.title)}">删除快照</button></div></article>`).join('') : EmptyState('还没有复盘快照。选定来源与采集时间，生成第一份可追溯的报告。')
+}
+async function openReport(id, existing) {
+  showView('report', false)
+  const revision = ++state.reportRevision
+  state.reportDispose?.(); state.reportDispose = null
+  $('report-stage').innerHTML = '<div class="empty">正在读取固定快照…</div>'
+  const snapshot = existing || await request(`/reports/${encodeURIComponent(id)}`)
+  if (revision !== state.reportRevision || state.view !== 'report') return
+  $('report-export').href = exportLink(`/reports/${encodeURIComponent(snapshot.id)}/export.html`)
+  state.reportDispose = mountReport($('report-stage'), snapshot, { counter: mountCounter, progress: mountReadingProgress })
+}
+
+function syncJobControls() {
+  document.querySelectorAll('[data-job-action]').forEach(button => setDisabled(button, jobGate.has(button.dataset.jobId) || !jobAvailableActions(jobCache.get(button.dataset.jobId)?.status).includes(button.dataset.jobAction)))
+}
+function invalidateJobs() { ticket('tasks'); ticket('overview'); if (jobDetailId) state.dialogRevision++ }
+async function performJobAction(id, action) {
+  const release = jobGate.enter(id)
+  if (!release) return
+  invalidateJobs(); syncJobControls()
+  try {
+    const result = await request(`/jobs/${encodeURIComponent(id)}${action === 'delete' ? '' : '/' + action}`, { method: action === 'delete' ? 'DELETE' : 'POST', body: {} })
+    if (action === 'delete') {
+      if (result.deleted !== true || result.jobId !== id) throw Error('删除结果无法确认，请刷新任务列表核对。')
+      jobCache.delete(id)
+      if (jobDetailId === id) { jobDetailId = null; detailModal.close(); $('detail-body').replaceChildren() }
+      announce(`已删除任务记录 ${id}，已采集数据保留。`)
+    } else {
+      if (result.job?.job_id !== id) throw Error('任务操作响应无法确认，请刷新状态核对。')
+      jobCache.set(id, result.job)
+      announce(`任务 ${id}：${statuses[result.job.status]?.[0] || '状态待核对'}。`)
+    }
+  } finally {
+    invalidateJobs()
+    try {
+      await loadTasks()
+      if (state.view === 'overview') await loadOverview()
+      if (jobDetailId === id && $('detail-dialog').open) await loadJob(id, true)
+    } catch (error) { reportError(error) }
+    finally { release(); syncJobControls() }
+  }
+}
+function openJobConfirmation(job, action) {
+  if (jobIntent) return
+  const text = jobConfirmation(job, action)
+  jobIntent = { id: job.job_id, action }
+  $('job-confirm-title').textContent = text.title
+  $('job-confirm-description').textContent = text.description
+  $('job-confirm-ok').textContent = text.action
+  $('job-confirm-error').hidden = true
+  jobModal.show()
+}
+$('job-confirm-cancel').addEventListener('click', () => jobModal.close())
+$('job-confirm-dialog').addEventListener('close', () => { jobIntent = null })
+$('job-confirm-ok').addEventListener('click', event => withBusy(event.currentTarget, async () => {
+  const intent = jobIntent
+  if (!intent || jobGate.has(intent.id)) return
+  if (!jobAvailableActions(jobCache.get(intent.id)?.status).includes(intent.action)) { $('job-confirm-error').textContent = '任务状态已变化，请关闭确认并刷新列表。'; $('job-confirm-error').hidden = false; return }
+  jobModal.setBusy(true)
+  let completed = false
+  try { await performJobAction(intent.id, intent.action); completed = true }
+  catch (error) { $('job-confirm-error').textContent = error.message; $('job-confirm-error').hidden = false; throw error }
+  finally { jobModal.setBusy(false); if (completed) jobModal.close() }
+}))
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-job-action]')
+  if (!button || button.disabled) return
+  const id = button.dataset.jobId, action = button.dataset.jobAction, job = jobCache.get(id)
+  if (!job || jobGate.has(id) || !jobAvailableActions(job.status).includes(action)) return
+  if (action === 'delete' || action === 'terminate') openJobConfirmation(job, action)
+  else withBusy(button, () => performJobAction(id, action))
+})
+
+let deleteId = null
+let deleteFlow = null
+const resetConfirm = () => { deleteId = null; deleteFlow = null }
+// 作品删除走回调流：确认后级联删除该作品的评论/统计/来源记录并刷新当前列表。
+const askConfirmWork = (id, title) => {
+  resetConfirm()
+  deleteFlow = async () => {
+    const result = await request(`/works/${id}`, { method: 'DELETE' })
+    announce(`已删除作品 ${result.deleted} 及其评论与统计记录。`)
+    if (state.view === 'works') await loadLibrary()
+  }
+  $('confirm-dialog-title').textContent = '删除作品？'
+  $('confirm-ok').textContent = '确认删除'
+  $('confirm-helper').textContent = '将同时删除该作品的全部评论、统计与来源记录。'
+  $('confirm-description').textContent = `将删除作品「${title || id}」及其全部评论、统计与来源记录，不可恢复。`
+  confirmModal.show()
+}
+// 报告删除走同一个确认弹窗：只删本机固定快照，作品与评论等采集数据全部保留。
+const askConfirmReport = (id, title) => {
+  resetConfirm()
+  deleteFlow = async () => {
+    const result = await request(`/reports/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    if (result.deleted !== id) throw Error('删除结果无法确认，请刷新报告列表核对。')
+    announce(`已删除固定快照「${title || id}」。作品与评论等采集数据不受影响。`)
+    if (state.view === 'reports') await loadReports()
+  }
+  $('confirm-dialog-title').textContent = '删除固定快照？'
+  $('confirm-ok').textContent = '确认删除'
+  $('confirm-helper').textContent = '只删除这份报告快照；作品、评论等采集数据全部保留。'
+  $('confirm-description').textContent = `将删除固定快照「${title || id}」及其导出内容，不可恢复（可随时用相同筛选重新生成）。`
+  confirmModal.show()
+}
+// 评论删除走同一个确认弹窗：只删**本机采集库**里的记录，抖音平台上的评论不受影响。
+// ⚠️ 删除不可恢复；下次采集会把平台上的评论重新采回来（除非这条已被平台删掉）。
+// ⚠️ 用**函数声明**（不是 const 箭头函数）：createExchange() 在模块顶层就要拿到它，
+//   const 箭头函数会撞暂时性死区（Cannot access 'askConfirmComment' before initialization）。
+let commentDeleteFlow = null
+function askConfirmComment(cid, nick, body) {
+  resetConfirm()
+  commentDeleteFlow = async () => {
+    const result = await request(`/comments/${encodeURIComponent(cid)}`, { method: 'DELETE' })
+    announce(`已删除本地评论记录${result.children_removed ? `（含 ${result.children_removed} 条子回复）` : ''}。抖音平台上的评论不受影响。`)
+    // 刷新评论列表：作品评论弹窗场景 → 刷新该作品；否则刷新评论列表主视图
+    // ⚠️ 判据用 state.commentWorkId（有没有正在看的作品），**不要**用 detail-dialog.open
+    //   —— 详情弹窗可能只是历史上开着、里面并不是评论列表 → 会去请求 /works/null/comments
+    if (state.commentWorkId) await loadComments(state.commentWorkId)
+    else await exchange.reloadComments()
+  }
+  $('confirm-dialog-title').textContent = '删除本地评论记录？'
+  $('confirm-ok').textContent = '确认删除'
+  $('confirm-helper').textContent = '只删除本机采集库里的这条记录；抖音平台上的评论不受影响，下次采集可能重新采回。'
+  $('confirm-description').textContent = `将删除评论「${body || '(无正文)'}」（作者：${nick || '未知'}）及其子回复的本地记录，不可恢复。`
+  confirmModal.show()
+}
+function askConfirmWorkComments(workId) {
+  resetConfirm()
+  commentDeleteFlow = async () => {
+    const result = await request(`/works/${encodeURIComponent(workId)}/comments`, { method: 'DELETE' })
+    announce(`已清空作品 ${result.work_id} 的 ${result.deleted} 条本地评论记录。抖音平台上的评论不受影响。`)
+    await loadComments(workId)
+  }
+  $('confirm-dialog-title').textContent = '清空本作品的本地评论？'
+  $('confirm-ok').textContent = '确认清空'
+  $('confirm-helper').textContent = '只删除本机采集库里的评论记录；抖音平台上的评论不受影响，下次采集可能重新采回。'
+  $('confirm-description').textContent = `将清空作品 ${workId} 的全部本地评论记录，不可恢复。`
+  confirmModal.show()
+}
+$('confirm-cancel').addEventListener('click', () => { resetConfirm(); commentDeleteFlow = null; confirmModal.close() })
+$('confirm-dialog').addEventListener('close', resetConfirm)
+$('confirm-ok').addEventListener('click', event => withBusy(event.currentTarget, async () => {
+  const flow = deleteFlow || commentDeleteFlow
+  const id = flow ? null : deleteId
+  if (!flow && !id) return
+  confirmModal.setBusy(true)
+  try { if (flow) await flow(); else await request(`/keywords/${id}`, { method: 'DELETE' }) } finally { confirmModal.setBusy(false) }
+  confirmModal.close()
+  if (flow) return
+  announce('已删除关键词配置，已采数据保留。')
+  await loadKeywords()
+}))
+$('keyword-form').addEventListener('submit', event => {
+  event.preventDefault()
+  withBusy(event.submitter, async () => {
+    const form = event.currentTarget
+    const id = form.elements.id.value
+    const body = { word: form.elements.word.value.trim(), enabled: form.elements.enabled.checked }
+    if (!body.word) throw new Error('请输入关键词。')
+    await request(id ? `/keywords/${id}` : '/keywords', { method: id ? 'PATCH' : 'POST', body })
+    resetKeyword(); await loadKeywords(); announce('关键词配置已保存。')
+  })
+})
+$('keyword-reset').addEventListener('click', resetKeyword)
+$('search-enabled').addEventListener('click', event => withBusy(event.currentTarget, async () => submitted(await request('/jobs/keyword-search', { method: 'POST', body: {} }))))
+$('import-form').addEventListener('submit', event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  withBusy(event.submitter, async () => {
+    const links = form.elements.links.value.split(/\n/).map(s => s.trim()).filter(Boolean)
+    if (!links.length) throw new Error('请先输入作品链接。')
+    const result = await request('/jobs/link-import', { method: 'POST', body: { links } })
+    await submitted(result)
+  })
+})
+$('refresh-form').addEventListener('submit', event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  withBusy(event.submitter, async () => {
+    const ids = form.elements.ids.value.split(/[\s,，]+/).map(s => s.trim()).filter(Boolean)
+    if (ids.some(id => !/^\d+$/.test(id))) throw new Error('作品 ID 只能包含数字。')
+    await submitted(await request('/jobs/refresh', { method: 'POST', body: { scope: form.elements.scope.value, ids } }))
+  })
+})
+$('report-form').addEventListener('submit', event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  withBusy(event.submitter, async () => {
+    const body = data(form)
+    validateRange(body)
+    const snapshot = await request('/reports', { method: 'POST', body })
+    announce('固定快照已创建。之后的数据更新不会改变这份报告。')
+    await openReport(snapshot.id, snapshot)
+  })
+})
+$('back-reports').addEventListener('click', () => showView('reports'))
+$('resume-collection').addEventListener('click', event => withBusy(event.currentTarget, async () => {
+  await request('/jobs/resume', { method: 'POST', body: {} })
+  await loadHealth(); announce('本地暂停已解除。请恢复所需任务或提交新任务；平台验证仍由 DouyinDataReview 处理。')
+}))
+$('refresh-page').addEventListener('click', event => withBusy(event.currentTarget, async () => { await loadHealth(); await loadView() }))
+$('reload-tasks').addEventListener('click', event => withBusy(event.currentTarget, loadTasks))
+$('close-notice').addEventListener('click', () => { $('notice').hidden = true })
+$('close-error').addEventListener('click', () => { $('error-banner').hidden = true })
+$('detail-close').addEventListener('click', () => detailModal.close())
+$('detail-dialog').addEventListener('close', () => { jobDetailId = null; state.commentWorkId = null; state.dialogRevision++ })
+
+
+document.addEventListener('click', event => {
+  const target = event.target.closest('button[data-view],button[data-jump],button[data-keyword-search],button[data-keyword-edit],button[data-keyword-toggle],button[data-keyword-delete],button[data-job],button[data-comments],button[data-report],button[data-work-detail],button[data-hook-work],button[data-download-work],button[data-del-work],button[data-del-comment],button[data-del-work-comments],button[data-del-report]')
+  if (!target) return
+  if (target.dataset.view || target.dataset.jump) return showView(target.dataset.view || target.dataset.jump)
+  if (target.dataset.job) return withBusy(target, () => loadJob(target.dataset.job))
+  if (target.dataset.comments) return withBusy(target, () => loadComments(target.dataset.comments))
+  if (target.dataset.workDetail) return withBusy(target, () => openWorkDetail(target.dataset.workDetail))
+  if (target.dataset.hookWork) return withBusy(target, () => medStudio.openHookForWork(target.dataset.hookWork))
+  if (target.dataset.downloadWork) return withBusy(target, () => medStudio.triggerDownload({ workId: target.dataset.downloadWork }))
+  if (target.dataset.delWork) return withBusy(target, () => askConfirmWork(target.dataset.delWork, target.dataset.workTitle))
+  if (target.dataset.delComment) return withBusy(target, () => askConfirmComment(target.dataset.delComment, target.dataset.commentNick, target.dataset.commentBody))
+  if (target.dataset.delWorkComments) return withBusy(target, () => askConfirmWorkComments(target.dataset.delWorkComments))
+  if (target.dataset.delReport) return withBusy(target, () => askConfirmReport(target.dataset.delReport, target.dataset.reportTitle))
+  if (target.dataset.report) return withBusy(target, () => openReport(target.dataset.report))
+  const id = target.dataset.keywordSearch || target.dataset.keywordEdit || target.dataset.keywordToggle || target.dataset.keywordDelete
+  const word = state.keywords.find(item => String(item.id) === id)
+  if (!word) return
+  if (target.dataset.keywordSearch) return withBusy(target, async () => submitted(await request('/jobs/keyword-search', { method: 'POST', body: { keyword: word.word } })))
+  if (target.dataset.keywordToggle) return withBusy(target, async () => { await request(`/keywords/${id}`, { method: 'PATCH', body: { enabled: !word.enabled } }); await loadKeywords() })
+  if (target.dataset.keywordEdit) {
+    const form = $('keyword-form')
+    form.elements.id.value = id; form.elements.word.value = word.word; form.elements.enabled.checked = Boolean(word.enabled)
+    $('keyword-save').textContent = '保存修改'; $('keyword-reset').hidden = false; form.elements.word.focus(); return
+  }
+  if (target.dataset.keywordDelete) {
+    resetConfirm(); deleteId = id
+    $('confirm-dialog-title').textContent = '删除关键词配置？'
+    $('confirm-helper').textContent = '已采集的作品与评论会保留。'
+    $('confirm-description').textContent = `将删除“${word.word}”的采集配置。`
+    confirmModal.show()
+  }
+})
+
+function applyTheme(scheme) { document.body.dataset.theme = scheme === 'dark' ? 'dark' : 'light' }
+const prefersDark = window.matchMedia('(prefers-color-scheme: dark)')
+let hostTheme = false
+applyTheme(prefersDark.matches ? 'dark' : 'light')
+const localTheme = event => { if (!hostTheme) applyTheme(event.matches ? 'dark' : 'light') }
+prefersDark.addEventListener('change', localTheme)
+const hostMessage = event => {
+  if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'douyin:scheme' || !['light', 'dark'].includes(event.data.scheme)) return
+  hostTheme = true; applyTheme(event.data.scheme)
+}
+window.addEventListener('message', hostMessage)
+async function poll() {
+  if (state.stopped || state.pollBusy || document.hidden) return
+  state.pollBusy = true
+  try { await loadHealth(); if (state.view === 'tasks') await loadTasks(); if (state.view === 'overview') await loadOverview(); if (state.view === 'studio' && medStudio.hasActiveDownloads()) await medStudio.loadDownloads(); if (jobDetailId && $('detail-dialog').open && !jobGate.has(jobDetailId)) await loadJob(jobDetailId, true) }
+  catch (error) { $('health-badge').textContent = '管道不可达'; $('health-badge').className = 'badge bad'; reportError(error) }
+  finally { state.pollBusy = false }
+}
+const timer = setInterval(poll, 10_000)
+const visibility = () => { if (!document.hidden) poll() }
+document.addEventListener('visibilitychange', visibility)
+window.addEventListener('pagehide', () => {
+  state.stopped = true; exchange.dispose(); clearInterval(timer); state.reportDispose?.(); disposeAllIslands(); detailModal.dispose(); confirmModal.dispose(); jobModal.dispose()
+  state.requests.forEach(controller => controller.abort()); state.requests.clear()
+  window.removeEventListener('message', hostMessage); document.removeEventListener('visibilitychange', visibility); prefersDark.removeEventListener('change', localTheme)
+}, { once: true })
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload() })
+enhanceForms()
+document.querySelector('.brand').addEventListener('click', event => { event.preventDefault(); showView('overview') })
+showView('overview')

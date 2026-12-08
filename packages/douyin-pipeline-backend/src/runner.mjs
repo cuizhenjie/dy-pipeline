@@ -30,8 +30,8 @@ const controlError = code => Object.assign(new CollectorError(code, '任务正�
 // A single worker owns collection. A blocked provider pauses the whole queue;
 // explicit resume clears the gate, while old jobs remain available for review/retry.
 export class Runner {
-  constructor({ db, collector, config, bitableSync = null, pay = null, redfox = null, log = console, now = Date.now }) {
-    Object.assign(this, { db, collector, config, bitableSync, pay, redfox, log, now });
+  constructor({ db, collector, config, bitableSync = null, pay = null, log = console, now = Date.now }) {
+    Object.assign(this, { db, collector, config, bitableSync, pay, log, now });
     this.mutex = Promise.resolve();
     this.scheduled = new Set();
     this.activeJobId = null;
@@ -42,8 +42,12 @@ export class Runner {
     mkdirSync(this.rawRoot, { recursive: true });
   }
 
-  status() { return { paused: Boolean(this.blockedReason), reason: this.blockedReason }; }
+  status() {
+    const reason = this.db.isDouyinSignedOut() ? 'douyin_signed_out' : this.blockedReason;
+    return { paused: Boolean(reason), reason };
+  }
   #assertReady({ cleanup = false } = {}) {
+    if (!cleanup && this.db.isDouyinSignedOut()) throw new CollectorError('douyin_signed_out', '工作台已退出抖音，请重新登录。', 409);
     if (!cleanup && this.activeJobId) {
       const status = this.db.getJob(this.activeJobId)?.status;
       if (status === 'pausing') throw controlError('job_paused');
@@ -79,6 +83,7 @@ export class Runner {
       terminate: ['queued', 'running', 'pausing', 'paused', 'interrupted', 'blocked'] };
     if (!allowed[action]?.includes(job.status)) throw new CollectorError('invalid_job_state', '当前状态不允许此操作', 409);
     if (action === 'resume') {
+      if (this.db.isDouyinSignedOut()) throw new CollectorError('douyin_signed_out', '工作台已退出抖音，请重新登录。', 409);
       if (this.blockedReason) throw new CollectorError('global_collection_paused', '请先处理平台登录或验证问题并解除全局暂停', 409);
       if (job.checkpoint?.version !== 1 || !job.params) throw new CollectorError('checkpoint_unavailable', '旧任务没有可靠恢复进度，请新建任务', 409);
     }
@@ -122,6 +127,7 @@ export class Runner {
     return this.status();
   }
   resume() {
+    if (this.db.isDouyinSignedOut()) throw new CollectorError('douyin_signed_out', '请先登录抖音，再恢复采集。', 409);
     const previousReason = this.blockedReason;
     this.blockedReason = null;
     this.db.setCollectionPause(null);
@@ -148,7 +154,9 @@ export class Runner {
       this.activeJobId = jobId;
       const state = resultState(job.checkpoint ?? {});
       try {
-      if (this.blockedReason) {
+      if (this.db.isDouyinSignedOut()) {
+        state.blocked = 'douyin_signed_out';
+      } else if (this.blockedReason) {
         if (this.blockedReason !== 'shutdown') { state.blocked = this.blockedReason; state.flags.add("queue_paused"); }
       } else {
         try {
@@ -163,7 +171,7 @@ export class Runner {
           if (error.checkpointFailure) throw error;
           if (!error.jobControl) {
           this.#captureError(state, error);
-          state.failures.push(error.code ?? error.message ?? "unexpected_failure");
+          if (!state.blocked) state.failures.push(error.code ?? error.message ?? "unexpected_failure");
           }
         }
       }
@@ -194,7 +202,33 @@ export class Runner {
 
   async idle() { await this.mutex; }
 
+  retry(job) {
+    this.#checkSession();
+    if (job.status !== 'failed' || !job.params) throw new CollectorError('retry_unavailable', '此任务缺少可重试的失败记录或参数。', 409);
+    return this.db.transaction(() => {
+      if (!this.db.getJob(job.job_id)) throw new CollectorError('job_not_found', '任务记录已删除。', 404);
+      const existing = this.db.retryFor(job.job_id);
+      if (existing) return { ...existing, existing: true };
+      const next = this.#retryWithParams(job);
+      this.db.markRetry(next.jobId, job.job_id);
+      return next;
+    });
+  }
+
+  #retryWithParams(job) {
+    if (this.status().paused) throw new CollectorError('global_collection_paused', '请先恢复采集，再重试失败任务。', 409);
+    switch (job.type) {
+      case 'keyword_search':
+        if (typeof job.params.keyword !== 'string' || !job.params.keyword.trim()) break;
+        return { jobId: this.startKeywordSearch(job.params.keyword).jobs[0].jobId };
+      case 'link_import': return this.startLinkImport(job.params.links);
+      case 'refresh': return this.startRefresh(job.params);
+    }
+    throw new CollectorError('retry_unavailable', '此任务没有可重试的原始参数。', 409);
+  }
+
   startKeywordSearch(keyword) {
+    this.#checkSession();
     if (keyword != null && (typeof keyword !== "string" || !keyword.trim() || keyword.length > 200)) {
       throw new CollectorError("invalid_keyword", "关键词须为 1–200 字的文字", 400);
     }
@@ -210,6 +244,7 @@ export class Runner {
   }
 
   startLinkImport(links) {
+    this.#checkSession();
     if (!Array.isArray(links) || !links.length || links.length > 1000 || links.some((x) => typeof x !== "string" || x.length > 10_000)) {
       throw new CollectorError("invalid_links", "请提供 1–1000 条作品链接，每条不超过 10000 字符", 400);
     }
@@ -220,6 +255,7 @@ export class Runner {
   }
 
   startRefresh({ scope = "internal", ids = [] } = {}) {
+    this.#checkSession();
     if (!["internal", "external", "all"].includes(scope) || !Array.isArray(ids) || ids.length > 10000) {
       throw new CollectorError("invalid_refresh", "刷新范围或作品 ID 列表不正确", 400);
     }
@@ -242,33 +278,17 @@ export class Runner {
     if (error.jobControl) return;
     const code = error.code ?? "request_failed";
     state.flags.add(code);
-    if (BLOCKING_CODES.has(code) || error.blocking === true || code === this.blockedReason) { state.blocked = code; this.pause(code); }
+    if (code === 'douyin_signed_out') { state.blocked = code; return; }
+    if (code === 'collector_unavailable' || BLOCKING_CODES.has(code) || error.blocking === true || code === this.blockedReason) { state.blocked = code; this.pause(code); }
+  }
+
+  #checkSession() {
+    if (this.db.isDouyinSignedOut()) throw new CollectorError('douyin_signed_out', '工作台已退出抖音，请先登录。', 409);
   }
 
   async #search(jobId, keyword, referenceTime, state) {
     this.#assertReady();
-    let search;
-    try {
-      search = await this.collector.searchVideos(keyword, { maxPages: state.budgets.searchMaxPages });
-    } catch (error) {
-      if (error.jobControl || error.blocking || BLOCKING_CODES.has(error.code) || !this.redfox?.canFallback?.()) {
-        throw error;
-      }
-      const fallback = await this.redfox.searchHotWorks({ keyword, mode: 'search', sortType: 4 });
-      state.worksFound = fallback.found;
-      state.worksKept = fallback.kept;
-      state.flags.add('redfox_fallback_no_comments');
-      this.#persist(state, () => {
-        state.targets = [];
-        for (const work of fallback.works) {
-          state.keptIds.add(work.aweme_id);
-          state.doneIds.add(work.aweme_id);
-          this.db.recordJobItem(jobId, work.aweme_id, { status: 'partial', workId: work.aweme_id, flags: ['redfox_no_comments'] });
-        }
-        this.#checkpoint(jobId, state);
-      });
-      return;
-    }
+    const search = await this.collector.searchVideos(keyword, { maxPages: state.budgets.searchMaxPages });
     if (search.control && search.pages === 0) throw controlError(search.control);
     search.blocked ??= this.blockedReason;
     const items = search.items ?? [];
@@ -374,7 +394,7 @@ export class Runner {
           throw error;
         }
         this.#captureError(state, error);
-        state.failures.push(`${rawId}: ${error.code ?? error.message}`);
+        if (!state.blocked) state.failures.push(`${rawId}: ${error.code ?? error.message}`);
         const status = state.blocked ? "blocked" : "failed";
         this.#persist(state, () => {
           this.db.recordJobItem(jobId, String(rawId), { status, workId: id, error: error.code ?? error.message, flags: [error.code ?? "request_failed"] });
@@ -471,7 +491,7 @@ export class Runner {
           if (error.jobControl || error.checkpointFailure) throw error;
           const code = error.code ?? "request_failed";
           flags.add(`replies_${code}`);
-          if (BLOCKING_CODES.has(code) || error.blocking === true) blocked = code;
+          if (code === 'collector_unavailable' || BLOCKING_CODES.has(code) || error.blocking === true) blocked = code;
           if (code === "session_expired") break;
         }
       }
@@ -479,7 +499,7 @@ export class Runner {
       if (error.jobControl || error.checkpointFailure) throw error;
       const code = error.code ?? "request_failed";
       flags.add(`comments_${code}`);
-      if (BLOCKING_CODES.has(code) || error.blocking === true) blocked = code;
+      if (code === 'collector_unavailable' || BLOCKING_CODES.has(code) || error.blocking === true) blocked = code;
     } finally {
       state.workFlags[id] = [...flags];
       if (sessionId && !blocked && (!this.blockedReason || this.blockedReason === 'shutdown')) {

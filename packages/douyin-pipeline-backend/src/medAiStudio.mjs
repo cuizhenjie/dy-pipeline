@@ -1,3 +1,5 @@
+import { generateStudioCopy } from './studioLlm.mjs';
+
 const COMPLIANCE_RULES = [
   {
     category: '绝对化极限词',
@@ -120,9 +122,48 @@ function summarizeCommentPains(comments) {
 }
 
 export class MedAiStudio {
-  constructor({ db, soyoungService } = {}) {
+  constructor({ db, soyoungService, config } = {}) {
+    this.config = config;
     this.db = db;
     this.soyoungService = soyoungService;
+  }
+
+  #saveBlueprint(blueprint) {
+    const llm = this.config?.llm;
+    if (!llm?.enabled) return this.db.insertBlueprint(blueprint);
+    return this.#generateBlueprint(blueprint, { ...llm });
+  }
+
+  async #generateBlueprint(blueprint, llm) {
+    const { kind, payload } = blueprint;
+    let rows, context;
+    if (kind === 'topic_radar') {
+      rows = payload.topics.map(topic => topic.hook3s);
+      context = payload.topics.map(({ title, audiencePain }) => ({ title, audiencePain }));
+    } else if (kind === 'hook_lab') {
+      rows = payload.rewriteHooks;
+      context = { caption: payload.workSummary.caption.slice(0, 1500), project: payload.matchedSoyoung?.name };
+    } else {
+      rows = payload.shots.map(shot => shot.voiceover);
+      context = { persona: payload.persona.label, project: payload.targetProject?.name, scenes: payload.shots.map(shot => shot.visual) };
+    }
+    if (!rows.length) return this.db.insertBlueprint(blueprint);
+    const texts = await generateStudioCopy(llm, { kind, context, rows });
+    let reviewedText;
+    if (kind === 'topic_radar') {
+      payload.topics.forEach((topic, i) => { topic.hook3s = texts[i]; });
+      reviewedText = payload.topics.map(topic => topic.title + ' ' + topic.hook3s).join('\n');
+    } else if (kind === 'hook_lab') {
+      payload.rewriteHooks = texts;
+      reviewedText = [payload.workSummary.caption, ...texts].join('\n');
+    } else {
+      payload.shots.forEach((shot, i) => { shot.voiceover = this.checkCompliance(texts[i]).rewrittenText; });
+      reviewedText = texts.join('\n');
+    }
+    payload.compliance = this.checkCompliance(reviewedText);
+    blueprint.compliance_status = payload.compliance.status;
+    payload.generation = { model: llm.model };
+    return this.db.insertBlueprint(blueprint);
   }
 
   checkCompliance(rawText) {
@@ -227,7 +268,7 @@ export class MedAiStudio {
       compliance,
     };
 
-    return this.db.insertBlueprint({
+    return this.#saveBlueprint({
       kind: 'hook_lab',
       work_id: work?.aweme_id ?? null,
       soyoung_slug: matchedItem?.slug ?? null,
@@ -289,7 +330,7 @@ export class MedAiStudio {
       compliance,
     };
 
-    return this.db.insertBlueprint({
+    return this.#saveBlueprint({
       kind: 'topic_radar',
       soyoung_slug: items[0]?.slug ?? null,
       title: `医美热点选题雷达 · ${category === 'all' ? '全类目' : category} (${topics.length}条)`,
@@ -298,13 +339,21 @@ export class MedAiStudio {
     });
   }
 
-  createClonePlan({ workId = null, soyoungSlug = null, persona = 'doctor_ip' } = {}) {
+  createClonePlan({ workId = null, soyoungSlug = null, persona = 'doctor_ip', sourceHookId, openingText } = {}) {
+    const sourceHook = sourceHookId ? this.db.getBlueprint(sourceHookId) : null;
+    if (sourceHookId && sourceHook?.kind !== 'hook_lab') {
+      throw Object.assign(new Error('来源拆解已删除或类型不符，请重新选择开场拆解。'), { status: 404, code: 'source_hook_not_found' });
+    }
+    if (sourceHook) {
+      workId = sourceHook.work_id;
+      soyoungSlug = sourceHook.soyoung_slug;
+    }
     const work = workId ? this.db.getWork(workId) : null;
-    if (workId && !work) {
+    if (workId && !work && !sourceHook) {
       throw Object.assign(new Error('作品不存在，无法生成克隆建议'), { status: 404, code: 'work_not_found' });
     }
     const chosenPersona = PERSONAS[persona] || PERSONAS.doctor_ip;
-    const item = this.soyoungService.matchWork(work || {}, soyoungSlug);
+    const item = this.soyoungService.matchWork(work || sourceHook?.payload.workSummary || {}, soyoungSlug);
     const projectName = item?.name || '光电抗衰联合方案';
     const pains = item?.pain_points || ['痛感控制', '真伪核验', '预期管理'];
     const comments = work ? this.db.listComments(work.aweme_id) : [];
@@ -344,6 +393,8 @@ export class MedAiStudio {
       },
     ];
 
+    const opening = openingText || sourceHook?.payload.hookBreakdown?.openingText;
+    if (opening) shots[0].voiceover = opening;
     const fullVoiceover = shots.map(s => s.voiceover).join('\n');
     const compliance = this.checkCompliance(fullVoiceover);
     if (compliance.status === 'warning') {
@@ -354,6 +405,7 @@ export class MedAiStudio {
 
     const payload = {
       persona: chosenPersona,
+      ...(sourceHook ? { sourceHookId: sourceHook.blueprint_id } : {}),
       targetProject: item ? { slug: item.slug, name: item.name, category: item.category } : null,
       benchmarkWork: work ? { aweme_id: work.aweme_id, url: work.url, digg_count: work.digg_count, caption: work.caption } : null,
       worthBenchmarking: {
@@ -379,7 +431,7 @@ export class MedAiStudio {
       agentDeepPrompt: `请结合我选择的「${chosenPersona.label}」人设和医美项目「${projectName}」，对以上 5 镜克隆分镜脚本做更贴近口语习惯的润色，并检查是否完全符合医疗广告合规要求。`,
     };
 
-    return this.db.insertBlueprint({
+    return this.#saveBlueprint({
       kind: 'clone_plan',
       work_id: work?.aweme_id ?? null,
       soyoung_slug: item?.slug ?? null,

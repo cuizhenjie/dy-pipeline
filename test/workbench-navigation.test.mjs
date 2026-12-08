@@ -14,10 +14,11 @@ const classEnd = source.indexOf('\n\t\t};', classStart) + '\n\t\t};'.length
 const recentStart = source.indexOf('function recentWorkspace(', classEnd)
 const recentEnd = source.indexOf('\n\t\t//#endregion', recentStart)
 if ([classStart, classEnd, recentStart, recentEnd].some(index => index < 0)) throw new Error('Workspace service extraction failed; check the installed Harness navigation module.')
+const desktopUi = {}
 const UiWorkspaceService = vm.runInNewContext(`(() => {
   ${source.slice(recentStart, recentEnd)}
   return (${source.slice(classStart, classEnd).trim().replace(/;$/, '')})
-})()`, { _deepseek_ai_cordis: { Service: class {} }, AbortController, AbortSignal, console, setTimeout, clearTimeout })
+})()`, { __DSH_DESKTOP_UI__: desktopUi, _deepseek_ai_cordis: { Service: class {} }, AbortController, AbortSignal, console, setTimeout, clearTimeout })
 const document = new JSDOM('<html><head></head><body><button data-dsh-sidebar-new-session>New Session</button></body></html>').window.document
 let apply, Workbenches
 // Workbench routing only runs once the user has switched the feature on.
@@ -424,6 +425,24 @@ describe('native Workspace navigation with workbench routing', () => {
     expect(service.sessions.retain).not.toHaveBeenCalledWith(blankId, { source: 'mainView' })
     expect(sessionState.byId['new-session']).toMatchObject({ blank: true, cwd: '/project' })
     expect(workspaceState.items[0].sessionIds).toContain('new-session')
+  })
+
+  it('starts ordinary desktop chats with Creator and keeps an explicit repair request', async () => {
+    desktopUi.newSessionPreset = 'cordis'
+    try {
+      const { service, sessionState, workspaceState } = fixture()
+      for (const [id, agentPreset] of [['repair', 'desktop-repair'], ['stale-repair', 'cordis'], ['legacy', undefined]]) {
+        sessionState.ids.push(id)
+        sessionState.byId[id] = { id, blank: true, cwd: '/project', projectionValues: { agentPreset } }
+        workspaceState.items[0].sessionIds.push(id)
+      }
+      await service.connectWorkspace('project')
+      expect(service.sessions.create).toHaveBeenCalledWith({ workspaceId: 'project', agentPreset: 'cordis' })
+      await service.connectWorkspace('project', { agentPreset: 'desktop-repair' })
+      expect(service.sessions.create).toHaveBeenCalledWith({ workspaceId: 'project', sessionId: 'repair', agentPreset: 'desktop-repair' })
+    } finally {
+      delete desktopUi.newSessionPreset
+    }
   })
 
   it.each([undefined, {}, { agentPreset: 'cordis' }])('reuses an eligible blank for native New Session with options %j without preparing its draft', async (options) => {

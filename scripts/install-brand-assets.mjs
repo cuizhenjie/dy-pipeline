@@ -76,7 +76,12 @@ function replaceManifestIcon(contents, file) {
   return `${JSON.stringify(manifest, null, 2)}\n`
 }
 
-await mkdir(destinationDirectory, { recursive: true })
+const assetDirectory = path.join(destinationDirectory, 'assets')
+const marks = ['mark-3cool.png', 'startup-3cool.png']
+await mkdir(assetDirectory, { recursive: true })
+for (const name of marks) {
+  await copyFile(path.join(projectRoot, 'build', name), path.join(assetDirectory, name))
+}
 await copyFile(source, destination)
 await copyFile(lightSource, lightDestination)
 await copyFile(darkSource, darkDestination)
@@ -93,5 +98,6 @@ await writeFile(
 console.log(`Installed DSH Desktop brand assets: ${[
   destination,
   lightDestination,
-  darkDestination
+  darkDestination,
+  ...marks.map(name => path.join(assetDirectory, name))
 ].map((file) => path.relative(projectRoot, file)).join(', ')}`)

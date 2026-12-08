@@ -11,7 +11,7 @@ description: 医美爆款短视频黄金3秒钩子解剖与结构逆向拆解助
 
 1. **取数与上下文对齐**：
    - 若用户给出抖音作品 ID 或已在库作品，先调用 `douyin_works`（按 `url` 或 `sort='digg_desc'`）与 `douyin_comments` 读取完整文案、点赞/评论/收藏/分享数据及高赞评论原话。
-   - 若作品尚未入库且用户提供了分享链接/口令，先在授权范围内调用 `douyin_import_links` 采集详情与评论；若未开机 DDR 且仅做单条快速分析，可先向用户确认是否使用 `douyin_redfox_search`。
+   - 若作品尚未入库且用户提供了分享链接/口令，先在授权范围内调用 `douyin_import_links` 采集详情与评论。
    - 调用 `douyin_soyoung_catalog` 匹配对应的医美项目或产品词条，获取核心功效与求美者常见顾虑（痛感、恢复期、馒化、真伪验真）。
 
 2. **执行结构化 Hook-Lab 拆解**：

@@ -115,14 +115,14 @@ describe('DSH Desktop client slot occupants', () => {
       ({ config }) => config.name === 'sidebar.brand.mark'
     )!.component({ size: 24 }) as { type: unknown; props: Record<string, unknown> }
     expect(sidebarMark.type).toBe('img')
-    expect(sidebarMark.props.src).toBe('dsh-desktop://desktop/mark-3cool.png')
+    expect(sidebarMark.props.src).toBe('/assets/mark-3cool.png')
     expect(sidebarMark.props.height).toBe(18)
 
     const heroMark = registrations.find(
       ({ config }) => config.name === 'conversation.hero.brand.mark'
     )!.component({ size: 48 }) as { type: unknown; props: Record<string, unknown> }
     expect(heroMark.type).toBe('img')
-    expect(heroMark.props.src).toBe('dsh-desktop://desktop/mark-3cool.png')
+    expect(heroMark.props.src).toBe('/assets/mark-3cool.png')
     expect(heroMark.props.width).toBe(48)
   })
 })

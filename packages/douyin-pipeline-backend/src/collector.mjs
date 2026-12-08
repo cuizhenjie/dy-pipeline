@@ -7,11 +7,34 @@
 export const BLOCKING_CODES = new Set([
   "verification_required", "login_required", "not_paired",
   "session_rejected", "rate_limited", "browser_reconnect_required", "browser_import_failed",
-  "direct_session_missing", "account_mismatch", "videos_read_disabled",
+  "direct_session_missing", "account_mismatch", "videos_read_disabled", "douyin_signed_out",
 ]);
 
 export class CollectorError extends Error {
   constructor(code, message, status) { super(message ?? code); this.code = code; this.status = status; }
+}
+
+const offline = () => new CollectorError("collector_unavailable", "无法连接本机采集助手，请启动采集器并核对地址后重试。", 503);
+async function contact(url, init) {
+  try { return await fetch(url, { ...init, redirect: "error" }); }
+  catch (error) {
+    if (error.name === "TimeoutError") throw new CollectorError("collector_timeout", "采集器响应超时，请稍后重试。", 504);
+    throw offline();
+  }
+}
+
+export const isDdrHealth = body => body?.ok === true && body.version === 1;
+
+// Only adopt the standard desktop port when both parts of the local DDR protocol match.
+export async function isDesktopCollector(baseUrl) {
+  try {
+    const get = route => fetch(new URL(route, baseUrl), { redirect: "error", signal: AbortSignal.timeout(1500) });
+    const health = await get("/v1/health");
+    const json = await health.json();
+    if (!health.ok || !isDdrHealth(json)) return false;
+    const status = await get("/v1/status");
+    return status.status === 401 && (await status.json())?.error === "not_paired";
+  } catch { return false; }
 }
 
 export class CollectorClient {
@@ -21,9 +44,16 @@ export class CollectorClient {
     this.lastCallAt = 0;
     this.pairToken = null;
     this.readGuard = null;
+    this.endpointOverride = null;
   }
 
   setReadGuard(guard) { this.readGuard = guard; }
+  get selectedUrl() { return this.endpointOverride ?? this.cfg.baseUrl; }
+  selectEndpoint(url) {
+    if (this.selectedUrl === url) return;
+    this.endpointOverride = url === this.cfg.baseUrl ? null : url;
+    this.pairToken = null;
+  }
   #checkRead(options) { this.readGuard?.(options); }
 
   async #serial(task) {
@@ -40,11 +70,11 @@ export class CollectorClient {
   async #ensurePair() {
     if (this.pairToken) return;
     this.#checkRead();
-    const response = await fetch(new URL("/v1/pairing-code", this.cfg.baseUrl), { signal: AbortSignal.timeout(10_000) });
+    const response = await contact(new URL("/v1/pairing-code", this.selectedUrl), { signal: AbortSignal.timeout(10_000) });
     const challenge = await response.json();
     if (!response.ok || !challenge.code) throw new CollectorError(challenge.error ?? "pair_failed", "本地采集器配对失败", response.status);
     this.#checkRead();
-    const paired = await fetch(new URL("/v1/pair", this.cfg.baseUrl), {
+    const paired = await contact(new URL("/v1/pair", this.selectedUrl), {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: challenge.code }), signal: AbortSignal.timeout(10_000),
     });
@@ -64,7 +94,7 @@ export class CollectorClient {
       if (error.jobControl || error.blocking) throw error;
       // A collector that answers but refuses to pair is the operator's case.
       // A collector that is simply unreachable keeps its own failure shape.
-      if (error instanceof CollectorError) throw new CollectorError("not_paired", "采集器需要重新配对", error.status ?? 401);
+      if (error instanceof CollectorError && error.status < 500) throw new CollectorError("not_paired", "采集器需要重新配对", error.status ?? 401);
       throw error;
     }
   }
@@ -74,14 +104,27 @@ export class CollectorClient {
     catch { throw new CollectorError("schema_changed", "采集器未返回有效 JSON", response.status); }
   }
 
-  async #authed(method, route, body, timeoutMs) {
+  async #authed(method, route, body, timeoutMs, { range, signal } = {}) {
     this.#checkRead();
     await this.#ensurePair();
     this.#checkRead();
-    return fetch(new URL(route, this.cfg.baseUrl), {
-      method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.pairToken}` },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+    return contact(new URL(route, this.selectedUrl), {
+      method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.pairToken}`, ...(range ? { Range: range } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
+  }
+
+  // The server validates the finite set of ExploreWorkspace operations before calling here.
+  async workspaceRequest(method, route, body, options) {
+    if (!/^\/v1\/(?:explore\/(?:react|seen|interact)|creator\/read|video-analysis\/\d{5,30}(?:\?account=[\w-]+)?|downloads(?:\/[a-f0-9-]{36}(?:\/(?:stream|file)(?:\?[A-Za-z0-9_=%&.-]+)?)?)?)$/.test(route))
+      throw new CollectorError("invalid_explore_request", "作品搜索接口无效。", 400);
+    let response = await this.#authed(method, route, body, 180_000, options);
+    if (response.status === 401 && (await response.clone().json().catch(() => null))?.error === "not_paired") {
+      await response.body?.cancel();
+      await this.#recoverPairing();
+      response = await this.#authed(method, route, body, 180_000, options);
+    }
+    return response;
   }
 
   async read(body) {
@@ -105,6 +148,17 @@ export class CollectorClient {
     });
   }
 
+  async releaseWorkspaceSessions(ids) {
+    // Logout revokes the token immediately. Issue only this cleanup request before it does.
+    if (!this.pairToken || !ids.length) return;
+    this.#checkRead({ cleanup: true });
+    const response = await contact(new URL('/v1/explore/close', this.selectedUrl), {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.pairToken },
+      body: JSON.stringify({ sessionIds: ids }), signal: AbortSignal.timeout(5000),
+    });
+    await response.body?.cancel();
+  }
+
   async closeSession(sessionIds) {
     if (!sessionIds?.length || !this.pairToken) return;
     return this.#serial(async () => {
@@ -112,7 +166,7 @@ export class CollectorClient {
       // collector. The provider will expire any session we cannot safely close.
       if (!this.pairToken) return;
       try { this.#checkRead({ cleanup: true }); } catch { return { deferred: true }; }
-      const response = await fetch(new URL("/v1/explore/close", this.cfg.baseUrl), {
+      const response = await contact(new URL("/v1/explore/close", this.selectedUrl), {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.pairToken}` },
         body: JSON.stringify({ sessionIds }), signal: AbortSignal.timeout(30_000),
       });
@@ -121,9 +175,29 @@ export class CollectorClient {
   }
 
   async health() {
-    const response = await fetch(new URL("/v1/health", this.cfg.baseUrl), { signal: AbortSignal.timeout(10_000) });
-    if (!response.ok) throw new CollectorError("unreachable", `采集器 HTTP ${response.status}`);
-    return response.json();
+    const response = await contact(new URL("/v1/health", this.selectedUrl), { signal: AbortSignal.timeout(3000) });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !isDdrHealth(result)) throw new CollectorError("collector_wrong_service", "配置的地址未返回采集助手健康状态，请检查采集器端口。", 503);
+    return result;
+  }
+
+  async accountStatus() {
+    return this.#serial(async () => {
+      let response = await this.#authed("GET", "/v1/status", undefined, 5000);
+      let payload = await this.#decode(response);
+      if (response.status === 401 && payload?.error === "not_paired") {
+        await this.#recoverPairing();
+        response = await this.#authed("GET", "/v1/status", undefined, 5000);
+        payload = await this.#decode(response);
+      }
+      if (!response.ok) throw new CollectorError(payload?.error ?? "collector_status_failed", "采集器账号状态读取失败。", response.status);
+      if (typeof payload?.browserSource?.credentials !== "string") throw new CollectorError("collector_status_invalid", "请升级到支持账号状态的采集助手。", 502);
+      const active = payload.browserSource.credentials === "ready";
+      if (!active) return { state: "disconnected", message: "请在采集助手中登录抖音。" };
+      if (payload.readPermissions?.videos === false) return { state: "disconnected", message: "请在采集助手的账号设置中授权读取视频。" };
+      const id = payload.account?.id;
+      return { state: "connected", name: String(payload.account?.nickname || "").slice(0, 100), ...(typeof id === "string" && /^[\w-]{1,128}$/.test(id) ? { accountId: id } : {}) };
+    });
   }
 
   static pureId(id) {
@@ -145,7 +219,7 @@ export class CollectorClient {
       } catch (error) {
         if (error.jobControl) { control = error.code; break; }
         errorCode = error.code ?? "request_failed";
-        if (BLOCKING_CODES.has(errorCode) || error.blocking === true) blocked = errorCode;
+        if (BLOCKING_CODES.has(errorCode) || error.blocking === true || (pages && errorCode === "collector_unavailable")) blocked = errorCode;
         if (!pages && !blocked) throw error;
         flags.add(`${kind}_${errorCode}`);
         break;

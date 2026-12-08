@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
     const { MenuItemButton, Tooltip } = require('@deepseek-ai/dsh-client-ui-primitives')
 
     const BRAND_NAME = '3COOL'
-    const BRAND_MARK_URL = 'dsh-desktop://desktop/mark-3cool.png'
+    const BRAND_MARK_URL = '/assets/mark-3cool.png'
 
     function DesktopBrandMark() {
       const height = 18

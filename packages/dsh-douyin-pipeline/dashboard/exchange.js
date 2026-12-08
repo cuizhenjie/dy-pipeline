@@ -1,5 +1,5 @@
-import { escapeHtml as esc, safeWorkUrl, renderPager, bindPager } from './report-view.js'
-import { setDisabled, Badge, EmptyState, Table, enhanceForms, Modal, CommentCard, formatTimestamp } from './components.js'
+import { escapeHtml as esc, renderPager, bindPager } from './report-view.js'
+import { setDisabled, Badge, EmptyState, Table, enhanceForms, Modal, formatTimestamp } from './components.js'
 const $ = id => document.getElementById(id)
 const values = form => Object.fromEntries([...new FormData(form)].filter(([,v]) => typeof v === 'string' && v.trim()).map(([k,v]) => [k,v.trim()]))
 const count = v => v == null ? '未获取' : Number(v).toLocaleString('zh-CN')
@@ -23,10 +23,10 @@ export function statusLabel(value) { return stateNames[value] || '状态待核�
 export function importStatusLabel(batch) { return batch.jobDeleted ? '任务已删除（已采数据保留）' : statusLabel(batch.status) }
 export function mappingOptions(columns, selected) { return option('', '不映射') + columns.map(c => option(c.key || c.id, c.label || c.name, selected)).join('') }
 export function writebackFieldAllowed(key, field) { const type = Number(field.type); return key === 'url' ? [1,15].includes(type) : ['aweme_id','collection_status','incomplete_flags'].includes(key) ? type === 1 : key === 'last_collected_at' ? [1,5].includes(type) : type === 2 }
-export function createExchange({ request, withBusy, announce, reportError, showView, askConfirmComment }) {
+export function createExchange({ request, withBusy, announce, reportError, askConfirmComment }) {
   const selected = new Set(), pages = { accounts:0, comments:0 }, totals = {}, revisions = {}
   const PAGE_SIZE = { accounts: 30, comments: 100 }
-  let disposed = false, preview = null, sourceSchema = null, writeSchema = null, writePlan = null, importId = null, activeView = null
+  let disposed = false, writePlan = null
   const modal = Modal($('writeback-dialog'))
   const ticket = key => (revisions[key] = (revisions[key] || 0) + 1)
   const current = (key, n) => !disposed && revisions[key] === n
@@ -46,52 +46,6 @@ export function createExchange({ request, withBusy, announce, reportError, showV
     node.innerHTML = `<label>数据表<select>${option('', '请选择数据表')}${schema.tables.map(t => option(t.id,t.name,schema.target?.tableId)).join('')}</select></label>`
     node.querySelector('select').addEventListener('change', event => { if (event.target.value) withBusy(null, () => callback(event.target.value)) })
     enhanceForms(node)
-  }
-  async function readSourceSchema(tableId) {
-    const revision = ticket('source'), url = $('bitable-import').elements.url.value.trim()
-    $('read-bitable').hidden = true; sourceSchema = null
-    const result = await post('/bitable/schema', {url,...(tableId ? {tableId}: {})})
-    if (!current('source',revision)) return
-    sourceSchema = result
-    fillTables($('import-tables'),result,readSourceSchema)
-    $('read-bitable').hidden = !result.target || result.needsTable
-  }
-  bind('bitable-import','input', () => { ticket('source'); sourceSchema = null; $('read-bitable').hidden = true })
-  submit('bitable-import', () => readSourceSchema())
-  bind('read-bitable','click', event => withBusy(event.currentTarget, async () => {
-    if (!sourceSchema?.target) throw Error('请先选择数据表。')
-    const revision = ticket('import')
-    const result = await post('/imports/bitable/preview', {url:sourceSchema.target.url,tableId:sourceSchema.target.tableId})
-    if (current('import',revision)) renderImport(result)
-  }))
-  submit('excel-import', async form => {
-    const file = form.elements.file.files[0]
-    if (!file || !/\.xlsx$/i.test(file.name) || file.size > 2 * 1024 * 1024 || !file.size) throw Error('请选择不超过 2 MiB 的 .xlsx 文件。')
-    const revision = ticket('import')
-    const base64 = await new Promise((resolve,reject) => { const reader = new FileReader(); reader.onerror = () => reject(Error('文件读取失败。')); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.readAsDataURL(file) })
-    const header = form.elements.headerRow.value.trim()
-    if (header && (!/^\d+$/.test(header) || Number(header) < 1 || Number(header) > 50)) throw Error('表头行应为 1–50 的整数，留空自动识别。')
-    const result = await post('/imports/excel/preview',{filename:file.name,contentBase64:base64,...(header ? {headerRow:Number(header)}:{})})
-    if (current('import',revision)) renderImport(result)
-  })
-  function renderImport(result) {
-    preview = result
-    const node = $('import-preview'), c = result.counts || {}
-    node.hidden = false
-    node.innerHTML = `<div class="card-heading"><h2>${esc(result.filename || '导入预览')}</h2><span class="badge">${importStatusLabel(result)}</span></div><p>批次 ${esc(result.id)} · 到期 ${formatTimestamp(result.expiresAt)}</p><form id="remap-form" class="filter-form"><label>作品 ID 列<select name="workId">${mappingOptions(result.columns || [],result.mapping?.workId)}</select></label><label>分享链接 / 作品链接列<select name="workUrl">${mappingOptions(result.columns || [],result.mapping?.workUrl)}</select></label>${result.sheets ? `<label>工作表<select name="sheet">${result.sheets.map(s => option(s,s,result.sheet)).join('')}</select></label><label>表头行<input name="headerRow" type="number" min="1" max="50" value="${esc(result.headerRow || 1)}"></label>` : ''}<button>按字段映射重新预览</button></form><div class="scope-note">源行 ${count(c.total)} · 有效 ${count(c.valid)} · 无效 ${count(c.invalid)} · 重复 ${count(c.duplicates)} · 唯一作品 ${count(c.uniqueWorks)}<p>预览仅解析链接，不采集作品。提交后请求抖音；这些作品退出旧自动回写，后续通过显式回传更新表格。</p></div><div class="table-wrap"><table><thead><tr><th>源行 / 记录</th><th>解析作品 ID</th><th>标准链接</th><th>校验</th></tr></thead><tbody>${(result.rows || []).map(row => `<tr><td>第 ${esc(row.rowNumber)} 行<small>${esc(row.recordId || '')}</small></td><td class="mono">${esc(row.workId || '未解析')}</td><td>${safeWorkUrl(row.url) ? `<a href="${esc(safeWorkUrl(row.url))}" target="_blank" rel="noopener noreferrer">标准作品链接 ↗</a>` : '未解析'}</td><td>${statusLabel(row.status)}<small>${esc(row.reason || '')}${row.duplicateOf != null ? ` · 重复于第 ${esc(row.duplicateOf)} 行` : ''}</small></td></tr>`).join('') || EmptyState('没有源行',{columns:4})}</tbody></table></div><div class="card-actions"><button id="commit-import" class="primary" ${result.jobDeleted ? 'hidden':''} ${!c.uniqueWorks || result.status === 'committed' ? 'disabled':''}>${result.status === 'committed' ? '已提交采集' : `提交 ${count(c.uniqueWorks)} 个唯一作品采集`}</button>${result.kind === 'bitable' ? '<button id="fill-resolved">回填解析结果</button>':''}${result.jobDeleted ? `<span>原任务 ${esc(result.deletedJobId || '记录')} 已删除；本批次仍保留源行和解析结果，可继续回填原表。</span>` : result.jobId ? `<span>任务 ${esc(result.jobId)}</span>`:''}</div><p class="helper">回填解析结果仅写入所选 ID / 标准链接列，可在采集前执行；原分享列不覆盖。</p>`
-    enhanceForms(node)
-    submit('remap-form', async form => {
-      const v = values(form), revision = ticket('import'), id = result.id
-      const next = await post(`/imports/${encodeURIComponent(id)}/remap`,{mapping:{...(v.workId ? {workId:v.workId}:{}),...(v.workUrl ? {workUrl:v.workUrl}:{})},...(v.sheet ? {sheet:v.sheet,headerRow:Number(v.headerRow || 1)}:{})})
-      if (current('import',revision)) renderImport(next)
-    })
-    bind('commit-import','click', event => withBusy(event.currentTarget, async () => { const output = await post(`/imports/${encodeURIComponent(result.id)}/commit`); announce(`已提交采集任务 ${output.jobId}，错误与重复源行仍保留在批次中。`); renderImport(await request(`/imports/${encodeURIComponent(result.id)}`)); await history() }))
-    if ($('fill-resolved')) bind('fill-resolved','click', () => openWriteback(result))
-  }
-  async function history() {
-    const revision = ticket('history'), result = await request('/imports')
-    if (!current('history',revision)) return
-    $('import-history').innerHTML = result.imports?.length ? result.imports.map(row => `<div class="job-row"><div><strong>${esc(row.filename || row.kind || '导入批次')}</strong><p>${formatTimestamp(row.createdAt)} · ${importStatusLabel(row)}</p><small>${esc(row.id)}</small></div><button data-import="${esc(row.id)}">查看源行</button></div>`).join('') : EmptyState('还没有导入批次。')
   }
   // 评论列表的可搜索下拉：作品标题 → workId，账号 → account（后端按抖音号/昵称/uid 匹配）。
   // 数据源为管道真实接口；输入时本地过滤，选中后同步隐藏字段参与查询。
@@ -179,29 +133,26 @@ export function createExchange({ request, withBusy, announce, reportError, showV
   for (const kind of ['accounts','comments']) submit(kind+'-filter', () => { pages[kind] = 0; return list(kind) })
   async function readWriteSchema(tableId) {
     const revision = ticket('writeSchema'), url = $('writeback-target').elements.url.value.trim()
-    writeSchema = null; writePlan = null; $('writeback-fields').replaceChildren(); $('writeback-preview').replaceChildren()
+    writePlan = null; $('writeback-fields').replaceChildren(); $('writeback-preview').replaceChildren()
     const result = await post('/bitable/schema',{url,...(tableId ? {tableId}:{})})
     if (!current('writeSchema',revision)) return
-    writeSchema = result
     fillTables($('writeback-tables'),result,readWriteSchema)
     if (!result.target || result.needsTable) return
-    const fields = result.fields || [], keys = importId ? Object.keys(metricNames) : Object.keys(metricNames).filter(k => !['aweme_id','url'].includes(k))
-    const sourceShare = importId && preview?.id === importId ? preview.mapping?.workUrl : null
-    $('writeback-fields').innerHTML = `<form id="writeback-map"><p>${importId ? '按导入批次冻结的源记录回填解析结果。' : `仅回传当前明确选中的 ${selected.size} 个作品；按 ID 匹配，重复 ID 的多行都会列入预览。`}</p>${importId ? '' : `<label>目标作品 ID 列（文本）<select name="workIdField" required>${mappingOptions(fields.filter(f => Number(f.type) === 1))}</select></label>`}<div class="filter-form">${keys.map(key => `<label>${metricNames[key]}<select name="${key}">${mappingOptions(fields.filter(f => writebackFieldAllowed(key,f) && f.id !== sourceShare))}</select></label>`).join('')}</div><p class="helper">如缺少目标列，请先在原表新增文本“作品ID”和超链接“网页链接”，再重新读取表结构。本插件不创建行或列；未匹配、未知指标跳过，原分享列不覆盖，人工修改会在执行前核对。</p><button class="primary">生成回传预览</button></form>`
+    const fields = result.fields || [], keys = Object.keys(metricNames).filter(k => !['aweme_id','url'].includes(k))
+    $('writeback-fields').innerHTML = `<form id="writeback-map"><p>仅回传当前明确选中的 ${selected.size} 个作品；按 ID 匹配，重复 ID 的多行都会列入预览。</p><label>目标作品 ID 列（文本）<select name="workIdField" required>${mappingOptions(fields.filter(f => Number(f.type) === 1))}</select></label><div class="filter-form">${keys.map(key => `<label>${metricNames[key]}<select name="${key}">${mappingOptions(fields.filter(f => writebackFieldAllowed(key,f)))}</select></label>`).join('')}</div><p class="helper">如缺少目标列，请先在原表新增文本“作品ID”和超链接“网页链接”，再重新读取表结构。本插件不创建行或列；未匹配、未知指标跳过，原分享列不覆盖，人工修改会在执行前核对。</p><button class="primary">生成回传预览</button></form>`
     enhanceForms($('writeback-fields'))
     $('writeback-map').addEventListener('change', () => { ticket('writePlan'); writePlan = null; $('writeback-preview').replaceChildren() })
     submit('writeback-map', form => guardedWrite(async () => {
       const v = values(form), fields = Object.fromEntries(Object.entries(v).filter(([key]) => key !== 'workIdField'))
       if (!Object.keys(fields).length) throw Error('请至少映射一个回传字段。')
-      if (importId && !fields.aweme_id) throw Error('请选择独立的作品 ID 文本列。');
       if (new Set(Object.values(fields)).size !== Object.values(fields).length) throw Error('不同数据字段不能映射到同一目标列。');
-      const body = importId ? {importId,workIdField:fields.aweme_id,fields} : {url:result.target.url,tableId:result.target.tableId,workIdField:v.workIdField,fields,workIds:[...selected]}
+      const body = {url:result.target.url,tableId:result.target.tableId,workIdField:v.workIdField,fields,workIds:[...selected]}
       const revision = ticket('writePlan'), plan = await post('/writebacks/preview',body)
       if (current('writePlan',revision)) renderWriteback(plan)
     }))
   }
   async function guardedWrite(fn) { $('writeback-error').hidden = true; try { await fn() } catch (error) { $('writeback-error').hidden = false; $('writeback-error').textContent = error.message || '回传操作失败'; throw error } }
-  bind('writeback-target','input', () => { ticket('writeSchema'); ticket('writePlan'); writeSchema = null; writePlan = null; $('writeback-fields').replaceChildren(); $('writeback-preview').replaceChildren() })
+  bind('writeback-target','input', () => { ticket('writeSchema'); ticket('writePlan'); writePlan = null; $('writeback-fields').replaceChildren(); $('writeback-preview').replaceChildren() })
   submit('writeback-target', () => guardedWrite(() => readWriteSchema()))
   function renderWriteback(plan) {
     writePlan = plan
@@ -213,14 +164,12 @@ export function createExchange({ request, withBusy, announce, reportError, showV
     })))
     bind('check-writeback','click',event => withBusy(event.currentTarget, () => guardedWrite(async () => renderWriteback(await request(`/writebacks/${encodeURIComponent(plan.id)}`)))))
   }
-  function openWriteback(batch = null) {
-    importId = batch?.id || null; writePlan = null; writeSchema = null; ticket('writeSchema'); ticket('writePlan')
-    $('writeback-title').textContent = batch ? '回填解析结果' : '回传所选作品'
+  function openWriteback() {
+    writePlan = null; ticket('writeSchema'); ticket('writePlan')
+    $('writeback-title').textContent = '回传所选作品'
     $('writeback-fields').replaceChildren(); $('writeback-preview').replaceChildren(); $('writeback-tables').replaceChildren(); $('writeback-error').hidden = true
-    $('writeback-target').elements.url.value = batch?.source?.url || ''
-    $('writeback-target').hidden = Boolean(batch)
+    $('writeback-target').elements.url.value = ''
     modal.show()
-    if (batch) withBusy(null, () => guardedWrite(() => readWriteSchema(batch.source?.tableId)))
   }
   if ($('open-writeback')) bind('open-writeback','click', () => { if (selected.size) openWriteback() })
   bind('writeback-close','click',() => modal.close())
@@ -240,21 +189,11 @@ export function createExchange({ request, withBusy, announce, reportError, showV
       const cid = commentButton.dataset.delComment
       return withBusy(commentButton, () => askConfirmComment(cid, commentButton.dataset.commentNick, commentButton.dataset.commentBody))
     }
-    const button = event.target.closest('[data-import]')
-    if (!button) return
-    withBusy(button,async () => {
-      if (button.dataset.import) { const revision = ticket('import'), result = await request(`/imports/${encodeURIComponent(button.dataset.import)}`); if (current('import',revision)) renderImport(result) }
-    })
   })
   selection()
   return { selected, async load(view) {
-    activeView = view
     if (view === 'comments') { bindCommentOptionInputs(); void fillCommentOptions() }
-    if (view !== 'imports') return list(view)
-    const revision = ticket('status')
-    const result = await request('/integrations/bitable/status')
-    if (current('status',revision)) $('integration-status').textContent = result.enabled && result.configured ? '多维表格连接已配置。读取与回传使用服务端应用身份。' : `多维表格暂不可用：${result.reason || '请在管道服务配置应用授权'}。Excel 导入仍可使用。`
-    await history()
+    return list(view)
   },
   // 删除评论后刷新评论列表（供 app.js 调用；闭包内直接用 list，不靠参数传递）
   async reloadComments() { return list('comments') },

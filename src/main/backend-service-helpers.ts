@@ -27,7 +27,7 @@ export function resolveDdrEnv(ddr: DdrSettings): DdrEnvResult {
   const result: DdrEnvResult = { env: {} }
   if (command) {
     if (SHELL_META.test(command)) {
-      result.error = 'ddr.command 现在只接受可执行文件路径（不允许空格或 shell 元字符）；如需带参数请改用 ddr.home 指向含 collector/server.mjs 的 DDR 目录'
+      result.error = 'ddr.command 现在只接受可执行文件路径（不允许空格或 shell 元字符）；如需带参数请改用 ddr.home 指向含 collector/server.mjs 的采集助手源码目录'
       return result
     }
     result.env.PIPELINE_DDR_COMMAND = command
@@ -243,9 +243,14 @@ export async function terminatePipelineProcess(pid: number, graceMs = 8_000): Pr
   const isWindows = process.platform === 'win32'
   try {
     if (isWindows) {
-      // pid 已通过整数校验再拼入参数
+      // pid 已通过整数校验再拼入参数。taskkill 返回不代表目标已退出，
+      // 必须轮询等待，否则更新/退出时子进程仍可能锁住安装目录。
       spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' })
-      await sleep(500)
+      const deadline = Date.now() + graceMs
+      while (Date.now() < deadline) {
+        if (!pipelinePidAlive(pid)) return
+        await sleep(200)
+      }
       return
     }
     process.kill(-pid, 'SIGTERM')

@@ -14,7 +14,7 @@ description: 医美自媒体热点选题雷达。基于新氧医美百科(soyoun
    - 若用户提供 `https://www.soyoung.com/itemk` 相关公开页面链接或粘贴网页文本，调用 `douyin_soyoung_parse` 解析入库。遇到反爬/验证页立即停止并回退内置词库或文本解析，绝不绕过验证。
 
 2. **搜索词裂变与热门作品抓取**：
-   - 调用 `douyin_soyoung_seed` 将选中项目裂变为抖音高转化长尾搜索词（真实恢复期 / 避坑 / 验真 / 对比）。若用户已授权采集，设 `autoSearch=true` 提交 `douyin_search`；若未开 DDR 且用户确认计费，可用 `douyin_redfox_search` 拉取最热作品与飙升榜。
+   - 调用 `douyin_soyoung_seed` 将选中项目裂变为抖音高转化长尾搜索词（真实恢复期 / 避坑 / 验真 / 对比）。若用户已授权采集，设 `autoSearch=true` 提交 `douyin_search`。
    - 使用 `douyin_works(sort='engagement_desc')` 提取当前热度最高的标杆作品。
 
 3. **生成选题雷达并输出**：

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-12-04T19:09:33.779Z",
+  "sessionId": "sess_dd7f5547-05ed-4cfe-a5bf-6cc5e16a3c75",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "/tmp/douyin-redesign/gate-exp/e2/dashboard/app.js",
+  "outcome": "inconclusive",
+  "coverage": "partial",
+  "findingCount": 0,
+  "durationMs": 6,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}
