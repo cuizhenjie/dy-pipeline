@@ -2,6 +2,11 @@ name: Package 3COOL Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      use_cn_mirror:
+        description: Use Aliyun npmmirror for npm, Electron, and electron-builder binaries
+        type: boolean
+        default: true
   push:
     branches:
       - 3cool
@@ -26,6 +31,25 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      # Push to main and 3cool uses the same mirrors as workflow_dispatch with
+      # use_cn_mirror left at its default (true). windows-2022 is outside
+      # mainland China, so npmmirror can be slower there; dispatch with
+      # use_cn_mirror=false for registry.npmjs.org and GitHub downloads.
+      # The tag release workflow and platform deploy are unchanged.
+      - name: Select npm and Electron mirrors
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          USE_CN_MIRROR: ${{ github.event_name != 'workflow_dispatch' || inputs.use_cn_mirror }}
+        run: |
+          echo "event=${EVENT_NAME} use_cn_mirror=${USE_CN_MIRROR}"
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$USE_CN_MIRROR" = "true" ]; then
+            node scripts/use-cn-npm-mirrors.mjs --github-env >> "$GITHUB_ENV"
+            echo "Aliyun npmmirror is enabled for npm, Electron, and electron-builder binaries."
+            echo "windows-2022 is outside mainland China; this mirror can be slower than registry.npmjs.org and GitHub."
+          else
+            echo "Using the default npm registry and GitHub Electron/electron-builder downloads."
+          fi
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
       - name: Write MiniMax CN runtime seed
