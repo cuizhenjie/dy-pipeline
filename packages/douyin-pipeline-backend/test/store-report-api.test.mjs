@@ -201,6 +201,27 @@ test('optional API token applies to read and write endpoints', async t => {
   assert.equal((await fetch(base + '/keywords', { headers: { Authorization: 'Bearer fixture-token' } })).status, 200);
 });
 
+test('supervised pipelines reject requests without a token unless explicitly opted out', async t => {
+  const prior = [process.env.PIPELINE_SUPERVISED, process.env.PIPELINE_ALLOW_UNAUTHENTICATED];
+  t.after(() => {
+    for (const [key, value] of [['PIPELINE_SUPERVISED', prior[0]], ['PIPELINE_ALLOW_UNAUTHENTICATED', prior[1]]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const db = setup(t);
+  process.env.PIPELINE_SUPERVISED = '1';
+  delete process.env.PIPELINE_ALLOW_UNAUTHENTICATED;
+  const guarded = await serve(t, db);
+  // 健康探针保持可达，避免宿主把管道误判为不健康；其余接口默认 401。
+  assert.equal((await fetch(guarded + '/health')).status, 200);
+  assert.equal((await fetch(guarded + '/keywords')).status, 401);
+  assert.equal((await fetch(guarded + '/studio/credentials')).status, 401);
+
+  process.env.PIPELINE_ALLOW_UNAUTHENTICATED = '1';
+  const open = await serve(t, db);
+  assert.equal((await fetch(open + '/keywords')).status, 200);
+});
+
 test('comment CSV retains author, engagement, relations and quality present in JSON', async t => {
   const db = setup(t); db.upsertWork(video(), { source: 'internal' });
   db.insertComment({ ...comment, name: '评论样本', author: { handle: 'comment_handle' }, likes: 23 }, '12345678');

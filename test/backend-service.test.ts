@@ -352,4 +352,22 @@ describe('backend-service chosenPort persistence and status port', () => {
     const saved = JSON.parse(await readFile(settingsFile, 'utf8'))
     expect(saved.chosenPort).toBe(4774)
   })
+
+  it('keeps polling when the locked port is occupied so it recovers once released', async () => {
+    const { backendService } = await import('../src/main/backend-service')
+    const busy = createServer()
+    await new Promise<void>((resolve, reject) => {
+      busy.once('error', reject)
+      busy.listen(4780, '127.0.0.1', () => resolve())
+    })
+    try {
+      backendService.lockHarnessPort(4780)
+      await setEnabled?.(null, true)
+      // 端口全被占用时 start() 仍要挂上轮询，否则本次会话永远不会恢复。
+      expect((backendService as unknown as { timer?: unknown }).timer).toBeDefined()
+    } finally {
+      await new Promise<void>((resolve) => busy.close(() => resolve()))
+      await setEnabled?.(null, false)
+    }
+  })
 })

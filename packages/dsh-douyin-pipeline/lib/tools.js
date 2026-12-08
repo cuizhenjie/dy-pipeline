@@ -238,6 +238,7 @@ export const TOOLS = [
     institutionLicense: string('机构许可编号，运营人员自行填写，系统不核验'),
     physicianQualification: string('医师资格编号，运营人员自行填写，系统不核验'),
     adReviewCertificate: string('医疗广告审查证明文号，运营人员自行填写，系统不核验'),
+    attested: { type: 'boolean', description: '三项证照齐全时必须为 true：表示运营人员已确认证照信息真实有效（系统不联网核验）' },
     kind: string('list 筛选类型', { enum: ['all', 'hook_lab', 'topic_radar', 'clone_plan'] }),
     id: string('蓝图或素材 UUID（get / delete / export_copy / asset_get / asset_update / asset_delete 必填）'),
     title: string('素材标题'),
@@ -269,6 +270,7 @@ export const TOOLS = [
       for (const key of ['institutionLicense', 'physicianQualification', 'adReviewCertificate']) {
         if (a[key] !== undefined) body[key] = a[key]
       }
+      if (a.attested === true) body.attested = true
       return truncate(JSON.stringify(await api('POST', '/studio/credentials', body), null, 2))
     }
     if (a.action === 'export_copy') {

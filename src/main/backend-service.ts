@@ -208,6 +208,9 @@ class BackendService {
       plan = await this.planPipeline()
       if (plan === 'none') {
         this.settlePortDecision(undefined)
+        // 端口暂时全被占用时也要进入轮询：等占用释放后由 pollTick 按退避重新拉起，
+        // 否则本次会话永远不会恢复（用户只能手动重启）。
+        this.beginPolling()
         return this.status()
       }
       this.prepare()
@@ -380,7 +383,12 @@ class BackendService {
   // 默认探测实际生效端口；接管时按候选端口显式传入。
   private async probePipeline(port: number = this.pipelinePort): Promise<RemoteVersionProbe> {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(PIPELINE_HEALTH_PROBE_TIMEOUT_MS) })
+      const token = process.env.PIPELINE_API_TOKEN
+      const response = await fetch(`http://127.0.0.1:${port}/health`, {
+        // 桌面壳启动后管道强制校验令牌；健康探针也必须带上，否则会被当成不健康反复重启。
+        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        signal: AbortSignal.timeout(PIPELINE_HEALTH_PROBE_TIMEOUT_MS)
+      })
       if (!response.ok) return { ok: false }
       const body = (await response.json().catch(() => undefined)) as
         { ok?: unknown; pipelineVersion?: unknown; apiVersion?: unknown } | undefined
@@ -567,6 +575,8 @@ class BackendService {
           // 由管道托管 DDR 并在代码更新且空闲时自动重启加载新代码
           PIPELINE_SUPERVISED: '1',
           PIPELINE_EXIT_ON_STDIN_EOF: '1',
+          // 桌面壳生成的会话令牌：管道据此拒绝本机其他进程的读写（含证照接口）。
+          ...(process.env.PIPELINE_API_TOKEN ? { PIPELINE_API_TOKEN: process.env.PIPELINE_API_TOKEN } : {}),
           ...ddrEnv.env,
           ...(redfoxKey ? { REDFOX_API_KEY: redfoxKey } : {})
         }),

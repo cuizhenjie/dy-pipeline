@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.mjs';
@@ -90,6 +90,48 @@ test('owned assets can be tagged, linked, authorized, and referenced by storyboa
   assert.equal(rejectedPath.status, 409);
   assert.equal(rejectedPath.body.error, 'download_not_reusable');
 
+  // 同一路径换写法（./、..）也必须识别为下载文件，不能绕过素材来源限制。
+  const sameViaDot = await post(`${env.baseUrl}/assets`, {
+    title: '下载文件加点绕过',
+    source: 'own_finished',
+    filePath: `${path.dirname(other.file_path)}${path.sep}.${path.sep}${path.basename(other.file_path)}`,
+  });
+  assert.equal(sameViaDot.status, 409);
+  assert.equal(sameViaDot.body.error, 'download_not_reusable');
+
+  const sameViaParent = await post(`${env.baseUrl}/assets`, {
+    title: '下载文件上跳绕过',
+    source: 'own_finished',
+    filePath: `${path.dirname(other.file_path)}${path.sep}sub${path.sep}..${path.sep}${path.basename(other.file_path)}`,
+  });
+  assert.equal(sameViaParent.status, 409);
+  assert.equal(sameViaParent.body.error, 'download_not_reusable');
+
+  // 符号链接指向下载文件同样不能登记（Windows 创建符号链接需要额外权限，跳过）。
+  if (process.platform !== 'win32') {
+    const linkDir = path.join(env.dir, 'downloads');
+    const realFile = path.join(linkDir, 'downloaded.mp4');
+    const linkFile = path.join(linkDir, 'alias.mp4');
+    await mkdir(linkDir, { recursive: true });
+    await writeFile(realFile, 'downloaded');
+    await symlink(realFile, linkFile);
+    env.db.insertDownload({
+      work_id: '7400000000000000100',
+      source_url: 'https://www.douyin.com/video/7400000000000000100',
+      channel: 'ddr',
+      status: 'completed',
+      file_path: realFile,
+      file_name: 'downloaded.mp4',
+    });
+    const viaSymlink = await post(`${env.baseUrl}/assets`, {
+      title: '符号链接绕过',
+      source: 'own_finished',
+      filePath: linkFile,
+    });
+    assert.equal(viaSymlink.status, 409);
+    assert.equal(viaSymlink.body.error, 'download_not_reusable');
+  }
+
   const remote = await post(`${env.baseUrl}/assets`, {
     title: '平台链接',
     source: 'authorized_grant',
@@ -138,6 +180,7 @@ test('owned assets can be tagged, linked, authorized, and referenced by storyboa
   assert.equal(downloadAsAsset.body.error, 'asset_not_found');
   assert.equal(env.db.listAssets().length, 1);
   assert.equal(env.db.getDownload(other.download_id).file_path, other.file_path);
+  assert.equal(env.db.listDownloads().length, process.platform === 'win32' ? 1 : 2);
 
   const authorized = await json(`${env.baseUrl}/assets/${asset.asset_id}`, {
     method: 'PATCH',
@@ -223,7 +266,7 @@ test('owned assets can be tagged, linked, authorized, and referenced by storyboa
   const missing = await json(`${env.baseUrl}/assets/${asset.asset_id}`);
   assert.equal(missing.status, 404);
   assert.equal(missing.body.error, 'asset_not_found');
-  assert.equal(env.db.listDownloads().length, 1);
+  assert.equal(env.db.listDownloads().length, process.platform === 'win32' ? 1 : 2);
 });
 
 test('topic radar still ranks hotspots from the local database only', async t => {

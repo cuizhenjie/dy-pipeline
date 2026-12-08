@@ -316,8 +316,10 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
           institutionLicense: form.elements.institutionLicense.value,
           physicianQualification: form.elements.physicianQualification.value,
           adReviewCertificate: form.elements.adReviewCertificate.value,
+          attested: form.elements.attested.checked === true,
         },
       })
+      form.elements.attested.checked = false
       applyCredentialForm(profile)
       await loadBlueprints()
       announce(profile.gate?.ready ? '证照信息已保存，可以导出可发布文案。系统不核验真伪。' : '证照信息已保存。尚未齐备，当前只能保存草稿。')

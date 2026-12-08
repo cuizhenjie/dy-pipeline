@@ -23,6 +23,8 @@ node src/main.mjs
 
 可选设置 `PIPELINE_API_TOKEN`；启用时，管道与插件进程必须使用同一个值。不要将令牌写进插件源码、文档或分发包。服务仅绑定本机，拒绝不匹配的Host和跨源请求。
 
+由外层宿主托管（`PIPELINE_SUPERVISED=1`，桌面端或 launchd）时认证默认强制：未注入 `PIPELINE_API_TOKEN`（或 `config.server.apiToken`）的请求除 `/health` 外一律返回 401。独立部署若确实不需要令牌，必须显式设置 `PIPELINE_ALLOW_UNAUTHENTICATED=1`（或在配置中设置 `server.allowUnauthenticated: true`）关闭认证。
+
 ## 采集助手托管生命周期
 
 管道进程是采集助手的**唯一生命周期宿主**：常驻（daemon）模式下管道自动探测并托管采集器的启停，桌面端和 launchd 只管理管道本身。一次性任务模式（`--once`）从不托管采集器。

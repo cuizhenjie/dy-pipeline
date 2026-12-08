@@ -158,13 +158,20 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
       if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(host)) throw fail('不允许的主机', 403, 'forbidden_host');
       if (request.headers.origin && request.headers.origin !== `http://${host}`) throw fail('不允许跨源请求', 403, 'forbidden_origin');
       if (request.headers['sec-fetch-site'] === 'cross-site') throw fail('不允许跨站请求', 403, 'forbidden_origin');
+      const url = new URL(request.url, `http://${host}`), pathname = url.pathname, method = request.method;
       const secret = config.server.apiToken || process.env.PIPELINE_API_TOKEN;
       if (secret) {
         const actual = Buffer.from(request.headers.authorization || '');
         const expected = Buffer.from(`Bearer ${secret}`);
         if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw fail('管道认证失败', 401, 'unauthorized');
+      } else if (process.env.PIPELINE_SUPERVISED === '1'
+        && config.server.allowUnauthenticated !== true
+        && process.env.PIPELINE_ALLOW_UNAUTHENTICATED !== '1'
+        && pathname !== '/health') {
+        // 宿主托管的管道默认强制认证：桌面端/launchd 都会注入 PIPELINE_API_TOKEN。
+        // 独立部署若确实不需要令牌，必须显式设置 PIPELINE_ALLOW_UNAUTHENTICATED=1。
+        throw fail('管道未配置 API Token，已拒绝本机请求；独立部署请设置 PIPELINE_ALLOW_UNAUTHENTICATED=1 显式关闭认证', 401, 'unauthorized');
       }
-      const url = new URL(request.url, `http://${host}`), pathname = url.pathname, method = request.method;
       const params = Object.fromEntries(url.searchParams);
       const csv = (rows, columns, filename) => send(200, toCsv(rows, columns), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });
       const exploreMedia = pathname.match(/^\/explore\/v1\/downloads\/([a-f0-9-]{36})\/(file|stream)$/);
@@ -565,7 +572,7 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         if (method === 'GET') return send(200, studio.getCredentialProfile());
         if (method === 'POST') {
           const body = await readJson(request);
-          keys(body, ['institutionLicense', 'physicianQualification', 'adReviewCertificate']);
+          keys(body, ['institutionLicense', 'physicianQualification', 'adReviewCertificate', 'attested']);
           return send(200, studio.saveCredentialProfile(body));
         }
       }

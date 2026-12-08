@@ -305,6 +305,7 @@ test('older blueprint rows gain draft publication status without being rewritten
     institutionLicense: '旧-医许-明文',
     physicianQualification: '',
     adReviewCertificate: '',
+    attestedAt: null,
     updatedAt: '2026-01-01T00:00:00.000Z',
   });
 });
@@ -364,14 +365,25 @@ test('missing institution, physician or ad-review credentials block publish expo
     physicianQualification: '医师资格-测试-2002',
     adReviewCertificate: '医广审-测试-3003',
   });
-  assert.equal(saved.status, 200);
-  const profile = await saved.json();
+  assert.equal(saved.status, 400);
+  assert.equal((await saved.json()).error, 'attestation_required');
+
+  const attested = await post('/studio/credentials', {
+    institutionLicense: '医许-测试-1001',
+    physicianQualification: '医师资格-测试-2002',
+    adReviewCertificate: '医广审-测试-3003',
+    attested: true,
+  });
+  assert.equal(attested.status, 200);
+  const profile = await attested.json();
   assert.equal(profile.gate.ready, true);
+  assert.equal(profile.gate.attested, true);
   assert.match(profile.gate.message, /不核验真伪/);
   assert.deepEqual(env.db.getMedCredentials(), {
     institutionLicense: '医许-测试-1001',
     physicianQualification: '医师资格-测试-2002',
     adReviewCertificate: '医广审-测试-3003',
+    attestedAt: profile.attestedAt,
     updatedAt: profile.updatedAt,
   });
   const rawCredential = env.db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate FROM med_compliance_profile WHERE id=1').get();

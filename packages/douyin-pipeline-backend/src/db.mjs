@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { materialAvailable } from './materialLibrary.mjs';
 
@@ -51,6 +51,24 @@ function decryptCredential(value, key) {
   const decipher = createDecipheriv(CREDENTIAL_ALGORITHM, key, Buffer.from(iv, 'base64url'));
   decipher.setAuthTag(Buffer.from(tag, 'base64url'));
   return Buffer.concat([decipher.update(Buffer.from(encrypted, 'base64url')), decipher.final()]).toString('utf8');
+}
+
+// 下载文件路径比对前先规范化：解析 ./、..、符号链接，Windows 再统一小写。
+// 否则同一个文件换个写法（./、sub/..、symlink、大小写）就能绕过素材库的下载来源限制。
+function canonicalFilePath(value) {
+  if (!value) return null;
+  let resolved;
+  try {
+    resolved = path.resolve(String(value));
+  } catch {
+    return null;
+  }
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+    // 文件不存在时保留规范化后的绝对路径，仍能拦住 ./、.. 这类等价写法。
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 // Additive migrations preserve the existing database; runtime data is never part of the package.
@@ -127,6 +145,7 @@ export function openDb(dataDir) {
       institution_license TEXT NOT NULL DEFAULT '',
       physician_qualification TEXT NOT NULL DEFAULT '',
       ad_review_certificate TEXT NOT NULL DEFAULT '',
+      attested_at TEXT,
       updated_at TEXT);
     CREATE INDEX IF NOT EXISTS idx_works_author ON works(author_sec_uid);
     CREATE INDEX IF NOT EXISTS idx_works_dirty ON works(bitable_dirty);
@@ -166,6 +185,8 @@ export function openDb(dataDir) {
   column('comments', 'root_comment_id', 'TEXT');
   column('keywords', 'archived', 'INTEGER NOT NULL DEFAULT 0');
   column('ai_blueprints', 'publication_status', "TEXT NOT NULL DEFAULT 'draft'");
+  // 证照“已确认真实有效”的留痕时间；旧数据库补列后为 NULL，需要运营人员重新确认。
+  column('med_compliance_profile', 'attested_at', 'TEXT');
   // Only surviving legacy provenance can be migrated; lost keyword history is not invented.
   db.exec(`INSERT OR IGNORE INTO work_sources SELECT aweme_id,source,first_collected_at FROM works WHERE source IN ('internal','external');
     INSERT OR IGNORE INTO work_keywords SELECT aweme_id,keyword,first_collected_at FROM works WHERE keyword IS NOT NULL AND keyword<>'';
@@ -640,7 +661,7 @@ export function openDb(dataDir) {
       return db.prepare("UPDATE ai_blueprints SET publication_status='draft' WHERE publication_status='publish_ready'").run().changes;
     },
     getMedCredentials() {
-      const row = db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate, updated_at FROM med_compliance_profile WHERE id=1').get();
+      const row = db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate, attested_at, updated_at FROM med_compliance_profile WHERE id=1').get();
       const decrypt = (value) => {
         try {
           return decryptCredential(value, credentialKey);
@@ -653,29 +674,37 @@ export function openDb(dataDir) {
         institutionLicense: decrypt(row?.institution_license),
         physicianQualification: decrypt(row?.physician_qualification),
         adReviewCertificate: decrypt(row?.ad_review_certificate),
+        attestedAt: row?.attested_at ?? null,
         updatedAt: row?.updated_at ?? null,
       };
     },
-    saveMedCredentials({ institutionLicense, physicianQualification, adReviewCertificate }) {
+    saveMedCredentials({ institutionLicense, physicianQualification, adReviewCertificate, attestedAt }) {
       const time = now();
-      db.prepare(`INSERT INTO med_compliance_profile (id, institution_license, physician_qualification, ad_review_certificate, updated_at)
-        VALUES (1,?,?,?,?)
+      db.prepare(`INSERT INTO med_compliance_profile (id, institution_license, physician_qualification, ad_review_certificate, attested_at, updated_at)
+        VALUES (1,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
           institution_license=excluded.institution_license,
           physician_qualification=excluded.physician_qualification,
           ad_review_certificate=excluded.ad_review_certificate,
+          attested_at=excluded.attested_at,
           updated_at=excluded.updated_at`)
         .run(
           encryptCredential(institutionLicense, credentialKey),
           encryptCredential(physicianQualification, credentialKey),
           encryptCredential(adReviewCertificate, credentialKey),
+          attestedAt ?? null,
           time,
         );
       return api.getMedCredentials();
     },
     findDownloadByFilePath(filePath) {
       if (!filePath) return null;
-      return db.prepare('SELECT download_id, file_path, work_id FROM media_downloads WHERE file_path=? LIMIT 1').get(String(filePath)) ?? null;
+      const exact = db.prepare('SELECT download_id, file_path, work_id FROM media_downloads WHERE file_path=? LIMIT 1').get(String(filePath));
+      if (exact) return exact ?? null;
+      const target = canonicalFilePath(filePath);
+      if (!target) return null;
+      const rows = db.prepare('SELECT download_id, file_path, work_id FROM media_downloads WHERE file_path IS NOT NULL').all();
+      return rows.find(row => canonicalFilePath(row.file_path) === target) ?? null;
     },
     insertAsset(row) {
       const id = row.asset_id || randomUUID();

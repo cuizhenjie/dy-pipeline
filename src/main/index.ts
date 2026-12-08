@@ -3572,7 +3572,10 @@ async function bootstrap(): Promise<void> {
       // 不继承主进程 process.env，必须经 extraEnvironment 显式传入实际地址。
       ...(process.env.PIPELINE_BASE_URL ? { PIPELINE_BASE_URL: process.env.PIPELINE_BASE_URL } : {}),
       // 写请求令牌：页面从 preload 桥取同一个值，插件宿主用它校验写请求。
-      ...(process.env.WORKBENCH_WRITE_TOKEN ? { WORKBENCH_WRITE_TOKEN: process.env.WORKBENCH_WRITE_TOKEN } : {})
+      ...(process.env.WORKBENCH_WRITE_TOKEN ? { WORKBENCH_WRITE_TOKEN: process.env.WORKBENCH_WRITE_TOKEN } : {}),
+      // 管道 API 令牌：插件宿主代理转发时自动带 Authorization，管道只接受带这个令牌的请求。
+      // 与写令牌共用同一个本次启动随机值，本机其他进程拿不到。
+      ...(process.env.PIPELINE_API_TOKEN ? { PIPELINE_API_TOKEN: process.env.PIPELINE_API_TOKEN } : {})
     },
     // Keep the Harness origin stable across launches. These ports are separate
     // from the production/development mobile bridge ports (43127/43128).
@@ -4087,6 +4090,9 @@ if (isDaemonLaunch(process.env, process.platform)) {
     // 写令牌先于任何窗口与插件宿主就绪：env 给插件宿主校验，IPC 给页面下发。
     // 后端 IPC 与写令牌都只接受主窗口主 frame，工作台 iframe 不能自己调进来。
     workbenchWriteToken()
+    // 管道 API 令牌：仅本次启动有效，随 env 传给管道子进程和插件宿主；
+    // 本机其他进程无法读写 /studio/credentials 等接口。
+    process.env.PIPELINE_API_TOKEN = workbenchWriteToken()
     setBackendIpcGuard(assertTrustedMainWindowEvent)
     registerWorkbenchWriteTokenIpc(assertTrustedMainWindowEvent)
     registerOfficialDouyinSearch(assertTrustedMainWindowEvent, () => harnessLocale() === 'zh')

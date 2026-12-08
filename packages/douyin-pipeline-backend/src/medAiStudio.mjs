@@ -645,15 +645,21 @@ export class MedAiStudio {
       filled: Boolean(String(profile?.[field.key] || '').trim()),
     }));
     const missing = fields.filter(field => !field.filled).map(field => field.label);
-    const ready = missing.length === 0;
+    const attested = Boolean(profile?.attestedAt);
+    // 仅“填了编号”不算通过：必须由运营人员显式确认真实有效并留下确认时间。
+    const ready = missing.length === 0 && attested;
     return {
       ready,
       missing,
       fields,
+      attested,
+      attestedAt: profile?.attestedAt ?? null,
       source: 'operator_attested',
       message: ready
-        ? '机构许可、医师资格和医疗广告审查证明均已填写，可以导出可发布文案。编号由运营人员自行填报，系统不核验真伪。'
-        : `发布前合规清单未完成：尚未填写${missing.map(label => `「${label}」`).join('、')}。未齐备时只能保存草稿，不能导出或标记为可发布文案。请填写机构许可、医师资格和医疗广告审查证明。系统不对接政府部门核验接口，也不自动判断证件真伪。`,
+        ? '机构许可、医师资格和医疗广告审查证明均已填写，且已由运营人员确认信息真实有效，可以导出可发布文案。编号由运营人员自行填报，系统不核验真伪。'
+        : missing.length > 0
+          ? `发布前合规清单未完成：尚未填写${missing.map(label => `「${label}」`).join('、')}。未齐备时只能保存草稿，不能导出或标记为可发布文案。请填写机构许可、医师资格和医疗广告审查证明。系统不对接政府部门核验接口，也不自动判断证件真伪。`
+          : '证照信息已填写，但尚未确认信息真实有效。请勾选「我确认以上证照信息真实有效」后保存，才能导出可发布文案。系统不对接政府部门核验接口，也不自动判断证件真伪。',
     };
   }
 
@@ -663,6 +669,7 @@ export class MedAiStudio {
       institutionLicense: stored.institutionLicense,
       physicianQualification: stored.physicianQualification,
       adReviewCertificate: stored.adReviewCertificate,
+      attestedAt: stored.attestedAt,
       updatedAt: stored.updatedAt,
       gate: this.credentialGate(stored),
     };
@@ -678,12 +685,22 @@ export class MedAiStudio {
       physicianQualification: current.physicianQualification,
       adReviewCertificate: current.adReviewCertificate,
     };
+    let changed = false;
     for (const field of CREDENTIAL_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(input, field.key)) {
         next[field.key] = normalizeCredential(input[field.key], field.label);
+        if (next[field.key] !== (current[field.key] ?? '')) changed = true;
       }
     }
-    this.db.saveMedCredentials(next);
+    const complete = CREDENTIAL_FIELDS.every(field => String(next[field.key] || '').trim());
+    const attested = input.attested === true;
+    // 三项齐全时必须显式确认；只保存部分字段或清空字段时不需要确认（门禁本来也不会通过）。
+    if (complete && !attested) {
+      throw Object.assign(new Error('三项证照信息齐全时，必须勾选「我确认以上证照信息真实有效」后再保存。'), { status: 400, code: 'attestation_required' });
+    }
+    // 内容有改动就使旧确认失效；本次确认则记录新的确认时间。
+    const attestedAt = attested ? new Date().toISOString() : changed ? null : (current.attestedAt ?? null);
+    this.db.saveMedCredentials({ ...next, attestedAt });
     const profile = this.getCredentialProfile();
     if (!profile.gate.ready) this.db.demotePublishReadyBlueprints();
     return profile;
