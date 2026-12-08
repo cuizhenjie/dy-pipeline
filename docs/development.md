@@ -124,6 +124,23 @@ npm run package:mac:x64
 npm run package:win
 ```
 
+`package:win` and `package:win:3cool` keep the default npm registry and GitHub Electron downloads. On a mainland network, install and package 3COOL Windows through Aliyun npmmirror. The variables apply to that command only: they do not change the global npm config, and the repository `.npmrc` stays `legacy-peer-deps=true`. Platform deploy (`scripts/deploy/build.sh`) and the tag release workflow keep the default registry.
+
+```bash
+npm ci --userconfig .npmrc.cn
+npm run package:win:3cool:cn
+```
+
+`.npmrc.cn` and `scripts/use-cn-npm-mirrors.mjs` set `https://registry.npmmirror.com`, `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`, and `ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/`. For electron-builder 26.15.3 with no `toolsets.nsis` override, the Windows builder downloads legacy `nsis-3.0.4.1`, `nsis-resources-3.4.1`, and `winCodeSign-2.6.0` from that binaries mirror. Office runtime Python and wheels are separate downloads.
+
+GitHub Actions `Package 3COOL Windows` applies the same environment on push to `main` or `3cool`, and on `workflow_dispatch` unless `use_cn_mirror` is false (the input defaults to true). `windows-2022` runners are outside mainland China, so the mirror can be slower there. Dispatch with `use_cn_mirror=false` to use `registry.npmjs.org` and GitHub downloads:
+
+```bash
+gh workflow run package-3cool-windows.yml --ref <branch> -f use_cn_mirror=true
+```
+
+That job uploads the unsigned installer onto the existing `v0.12.1-3cool` release. A dispatch publishes; it is not a local dry run.
+
 Do not invoke `electron-builder --win` from macOS or Linux for a distributable Windows package. The target verification scripts intentionally reject host/target mismatches.
 
 For local unsigned development packages, use the corresponding `package:dev:*` command. Packages run Harness and package commands through the packaged Electron runtime (a utility process and the Helper in Node mode on macOS, the executable in Node mode on Windows); no standalone `node_modules/node` may be present under `app.asar.unpacked`. Verify the packaged native-module, pnpm and Harness smokes, then the final signed installer's separate installed-app smoke before handoff. Office preparation is included in dev, build and test: it fetches hash-locked native Python and wheels into `.build/office-runtime`, outside ASAR, and ships no second Node runtime. See [Office runtime](office-runtime.md). The locked Electron 44.7.0 must remain compatible with the native loader: `scripts/verify-target.mjs` fails packaging when Electron in Node mode cannot load it, and changing Electron still requires a new Windows package qualification. Before packaging, `node scripts/probe-electron-node-runtime.mjs` boots Harness from the repository through Electron Node mode with a disposable `DSH_HOME` and checks an authenticated HTTP response; the Windows CI job runs it on every build.
