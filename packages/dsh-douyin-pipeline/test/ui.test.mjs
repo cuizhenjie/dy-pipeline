@@ -315,14 +315,15 @@ test('写请求头优先用桌面壳下发的启动令牌，无桥时回落静�
   assert.equal((app.match(/'X-Douyin-Request':/g) || []).length, 1)
 })
 
-test('采集后端启停入口只在有 preload 桥时出现，停止走确认弹窗', async () => {
+test('采集后端启停入口仅在桥提供控制方法时出现，停止走确认弹窗', async () => {
   const app = await source('app.js')
   const html = await source('index.html')
   // 无桥（独立部署）时控制区完全不渲染，按钮由桥的状态决定显隐。
   assert.match(app, /const backendBridge = hostBridge\?\.backend \?\? null/)
   assert.match(app, /if \(!backendBridge\) return/)
-  assert.match(app, /\$\('backend-stop'\)\.hidden = !enabled/)
-  assert.match(app, /\$\('backend-start'\)\.hidden = enabled/)
+  assert.match(app, /const canControlBackend = typeof backendBridge\?\.stop === 'function'/)
+  assert.match(app, /\$\('backend-stop'\)\.hidden = !canControlBackend \|\| !enabled/)
+  assert.match(app, /\$\('backend-start'\)\.hidden = !canControlBackend \|\| enabled/)
   // 停止走共用确认弹窗（停止＝停止并停用，重启应用不自动拉起），启动必须是 setEnabled(true)——
   // 停用状态下 start() 会空转。
   assert.match(app, /title: '停止采集后端\？', action: '确认停止'/)

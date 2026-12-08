@@ -149,7 +149,7 @@ export const PIPELINE_PORT_FALLBACK_SPAN = 19
 export const PIPELINE_HEALTH_PROBE_TIMEOUT_MS = 1_500
 export const PIPELINE_TERMINATE_GRACE_MS = 8_000
 export const PIPELINE_TERMINATE_KILL_WAIT_MS = 2_000
-// 两次失败探测 + 余量。终止宽限不计入：见 adoptOrSpawn。
+// 两次失败探测 + 余量。终止宽限不计入：见 planPipeline。
 export const PIPELINE_PORT_DECISION_BUDGET_MS = PIPELINE_HEALTH_PROBE_TIMEOUT_MS * 2 + 5_000
 
 export function isSelectablePipelinePort(port: number): boolean {

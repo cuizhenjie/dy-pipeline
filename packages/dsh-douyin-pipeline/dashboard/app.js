@@ -606,6 +606,8 @@ $('confirm-ok').addEventListener('click', event => withBusy(event.currentTarget,
 
 /* ---------- 采集后端控制：桌面壳里有桥才显示，启停走 preload 桥 ---------- */
 const backendBridge = hostBridge?.backend ?? null
+// 共享桥只提供只读状态；启停是特权操作，桌面端不再把它暴露给同源 iframe。
+const canControlBackend = typeof backendBridge?.stop === 'function' && typeof backendBridge?.setEnabled === 'function'
 function renderBackendControls(status) {
   if (!backendBridge) return
   $('backend-controls').hidden = false
@@ -614,14 +616,14 @@ function renderBackendControls(status) {
   const badgeEl = $('backend-state-badge')
   badgeEl.textContent = !enabled ? '采集后端已停用' : running ? '采集后端运行中' : '采集后端已停止'
   badgeEl.dataset.state = !enabled ? 'disabled' : running ? 'running' : 'stopped'
-  $('backend-stop').hidden = !enabled
-  $('backend-start').hidden = enabled
+  $('backend-stop').hidden = !canControlBackend || !enabled
+  $('backend-start').hidden = !canControlBackend || enabled
 }
 async function loadBackendControls() {
   if (!backendBridge) return
   try { renderBackendControls(await backendBridge.status()) } catch { /* 桥不可用时保持原状，不打扰页面 */ }
 }
-if (backendBridge) {
+if (backendBridge && canControlBackend) {
   // 停止走桥的语义是「停止并停用」（重启应用后不会自动拉起），仍走确认弹窗；
   // 对应地，启动必须是 setEnabled(true)：停用状态下 start() 会直接空转。
   $('backend-stop').addEventListener('click', () => openConfirm({

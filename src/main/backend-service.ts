@@ -201,17 +201,30 @@ class BackendService {
     // 避免与并行拉起各自探测选出不同端口（build 8 实测宿主 4772 / 管道 4771 分叉）。
     // prepare 之前就建好：prepare 失败也要结算（评审 J3）。
     this.portDecision = new Promise<number | undefined>((resolve) => { this.resolvePortDecision = resolve })
+    let plan: 'adopted' | 'spawn' | 'none'
     try {
+      // 先定端口（接管或探测），再 prepare：prepare 里的 cpSync 可能超过宿主
+      // 的端口预算，等它结束再公布会让宿主先锁默认端口，造成页面与管道分叉。
+      plan = await this.planPipeline()
+      if (plan === 'none') {
+        this.settlePortDecision(undefined)
+        return this.status()
+      }
       this.prepare()
+      // prepare 末尾会把 config 写回首选端口；接管实例的实际端口要再覆盖回去，
+      // 否则 config 指向 4770、被接管的管道却在 4772 上。
+      if (plan === 'adopted' && this.publishedPort !== undefined) {
+        this.ensureConfig(this.publishedPort)
+      }
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error)
       console.warn('[backend]', this.lastError)
-      // prepare 失败时不会有任何管道，结算为 undefined 让 resolvePort 不注入死端口。
+      // 端口若已公布，保持公布（Harness 已定死）；未公布时结算为 undefined。
       this.settlePortDecision(undefined)
       return this.status()
     }
 
-    await this.adoptOrSpawn()
+    if (plan === 'spawn') await this.spawnPipeline()
     this.beginPolling()
     return this.status()
   }
@@ -396,8 +409,9 @@ class BackendService {
   // 孤儿接管：processes.json 里记录的 pid 仍存活且命令行确为我们拉起的入口时，
   // 健康且版本兼容则收养（退出时由 stop() 终止），否则终止后重新拉起。
   // 记录过端口的上一实例优先按该端口握手（端口回退后它不在首选端口上）；
-  // 首选端口被自家上一实例占用且健康时沿用，不重复拉起。
-  private async adoptOrSpawn(): Promise<void> {
+  // 决定本次会话的端口并接管可用的旧实例；不拉起新进程。
+  // 必须先于 prepare 调用，保证端口在宿主等待预算内公布。
+  private async planPipeline(): Promise<'adopted' | 'spawn' | 'none'> {
     const record = parseProcessesFile(this.readProcessesFile())
     const entry = record?.pipeline?.entry
     const pid = record?.pipeline?.pid
@@ -416,7 +430,7 @@ class BackendService {
           this.ensureConfig(port)
           this.applyProbe(probe)
           console.log('[backend] 已接管既有管道进程 pid', pid, '端口', port)
-          return
+          return 'adopted'
         }
       }
       console.warn('[backend] 既有管道进程 pid', pid, '版本过旧或不健康，终止后重新拉起')
@@ -424,12 +438,11 @@ class BackendService {
       const chosen = await this.resolveSpawnPort()
       await terminatePipelineProcess(pid)
       this.removeProcessesFile()
-      if (chosen === undefined) return
-      await this.spawnPipeline()
-      return
+      return chosen === undefined ? 'none' : 'spawn'
     }
     this.removeProcessesFile()
-    await this.spawnPipeline()
+    const chosen = await this.resolveSpawnPort()
+    return chosen === undefined ? 'none' : 'spawn'
   }
 
   private readProcessesFile(): unknown {

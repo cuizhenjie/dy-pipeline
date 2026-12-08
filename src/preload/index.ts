@@ -524,13 +524,10 @@ contextBridge.exposeInMainWorld(
     setBuiltInImageGenerationEnabled: (enabled: boolean): Promise<{ ok: boolean; enabled?: boolean; restartRequired?: boolean; reason?: string }> =>
       ipcRenderer.invoke('desktop-host-plugin:set-enabled', enabled),
     uninstallMarket: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('market:uninstall'),
-    // configure 不暴露。工作台是同源 iframe，能读到父窗口上的这个对象；
-    // configure 会收下采集器可执行路径和 API key，页面不需要它。
+    // 工作台是同源 iframe，能读到父窗口上的这个对象：只暴露只读状态。
+    // start/stop/setEnabled 会改变进程生命周期，不能放在共享桥上。
     backend: Object.freeze({
-      status: (): Promise<unknown> => ipcRenderer.invoke('backend:status'),
-      start: (): Promise<unknown> => ipcRenderer.invoke('backend:start'),
-      stop: (): Promise<unknown> => ipcRenderer.invoke('backend:stop'),
-      setEnabled: (enabled: boolean): Promise<unknown> => ipcRenderer.invoke('backend:set-enabled', enabled)
+      status: (): Promise<unknown> => ipcRenderer.invoke('backend:status')
     }),
     // 写操作令牌：主进程每次启动生成，插件宿主经 env 校验同一个值（见 workbench-token.ts）。
     workbenchWriteToken: (): Promise<string> => ipcRenderer.invoke('workbench:write-token'),
