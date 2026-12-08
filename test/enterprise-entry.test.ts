@@ -17,12 +17,13 @@ describe('Enterprise app menu entry', () => {
     const sendActionToFirstResponder = vi.fn()
     const context = {
       harnessLocale: () => locale, process: { platform: 'darwin' }, app: { name: 'DSH Desktop', hide, quit },
+      PRODUCT_NAME: 'herness',
       shell: { openExternal }, showUnexpectedError, developmentRepairDemo: undefined,
       Menu: { buildFromTemplate, setApplicationMenu: vi.fn(), sendActionToFirstResponder }
     }
     vm.runInNewContext(ts.transpile(source.slice(start, end)) + '\ninstallMenu()', context)
     const menu = buildFromTemplate.mock.calls[0]?.[0][0].submenu
-    expect(menu[0].label).toBe(locale === 'zh' ? '关于 DSH Desktop' : 'About DSH Desktop')
+    expect(menu[0].label).toBe(locale === 'zh' ? '关于 herness' : 'About herness')
     expect(menu[1].label).toBe(locale === 'zh' ? '检查更新…' : 'Check for Updates…')
     expect(menu[2].label).toBe(locale === 'zh' ? '了解企业版' : 'Explore Enterprise')
     expect(menu[4].label).toBe(locale === 'zh' ? '隐藏 DSH Desktop' : 'Hide DSH Desktop')

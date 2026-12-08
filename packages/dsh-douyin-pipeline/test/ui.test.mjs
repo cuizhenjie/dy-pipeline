@@ -1,0 +1,370 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { createHandler } from '../lib/index.js'
+import { Badge, Reason, EmptyState, Field, StatCard, TaskItemLabel, formatTimestamp, CommentCard, beginBusy, setDisabled } from '../dashboard/components.js'
+import { commentsExportFileName, commentsExportUrl, importStatusLabel, mappingOptions, statusLabel, writebackFieldAllowed } from '../dashboard/exchange.js'
+import { renderReport, explainCode } from '../dashboard/report-view.js'
+import { matchReport, reportHash } from '../dashboard/router.js'
+import { buildReportHtml } from '../lib/report-export.js'
+import { snapshot } from './fixture.mjs'
+
+const source = path => readFile(new URL(`../dashboard/${path}`, import.meta.url), 'utf8')
+// 随包的界面文件（lib/index.js 静态白名单去掉根路径）；其中 modules 是页面之间的 ES 模块。
+const shipped = ['app.js', 'exchange.js', 'med-studio.js', 'components.js', 'report-view.js', 'router.js', 'styles.css', 'report.css',
+  'fonts/dm-sans-latin.woff2', 'fonts/martian-mono-latin.woff2', 'fonts/lustria-latin.woff2']
+const modules = ['app.js', 'exchange.js', 'med-studio.js', 'components.js', 'report-view.js', 'router.js']
+
+// 起一个只服务静态文件的工作台：任何转发到管道的请求都算失败。
+async function serve(t) {
+  const workbench = { origin: '', upstreamCalls: 0 }
+  const server = createServer(createHandler({ requestUpstream: async () => { workbench.upstreamCalls++; throw Error('unexpected upstream call') } }))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  workbench.origin = `http://127.0.0.1:${server.address().port}/douyin-pipeline`
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  return workbench
+}
+
+test('workbench ships only whitelisted local files and its policy allows no inline script or style', async t => {
+  const workbench = await serve(t)
+  const page = await fetch(`${workbench.origin}/`)
+  const html = await page.text()
+  const csp = page.headers.get('content-security-policy')
+  assert.match(csp, /script-src 'self';/)
+  assert.match(csp, /style-src 'self';/)
+  assert.match(csp, /connect-src 'self';/)
+  for (const loose of ['unsafe-inline', 'unsafe-eval', 'nonce-', 'http']) assert.ok(!csp.includes(loose), loose)
+  assert.ok(!html.includes('__STYLE_NONCE__') && !html.includes('style-nonce'))
+  assert.ok(!/<style\b|<script(?![^>]*\ssrc=)|\son[a-z]+=/i.test(html), 'page carries no inline style, inline script or event handler')
+  // 页面直接引用的文件、以及模块导入图里的每个文件，都必须在随包清单内；清单外的路径一律 404。
+  const referenced = [...html.matchAll(/(?:href|src)="\/douyin-pipeline\/([^"?]+)/g)].map(match => match[1])
+  for (const path of referenced) assert.ok(shipped.includes(path), path)
+  for (const path of ['app.js', 'styles.css', 'report.css']) assert.ok(referenced.includes(path), path)
+  for (const path of shipped) assert.equal((await fetch(`${workbench.origin}/${path}`)).status, 200, path)
+  for (const module of modules) {
+    const code = await (await fetch(`${workbench.origin}/${module}`)).text()
+    for (const [, spec] of code.matchAll(/from '\.\/([\w.-]+\.js)'/g)) assert.ok(modules.includes(spec), `${module} → ${spec}`)
+  }
+  for (const gone of ['/generated/rare-islands.js', '/generated/rare.css', '/generated/components.js', '/src/ui/components.js', '/index.html', '/package.json'])
+    assert.equal((await fetch(workbench.origin + gone)).status, 404, gone)
+  assert.ok(!/rareui\.com|<script[^>]+src="https?:|<link[^>]+href="https?:/.test(html))
+  assert.equal(workbench.upstreamCalls, 0)
+})
+
+test('works search owns the keywords and the standalone keyword page is gone', async t => {
+  const workbench = await serve(t)
+  const [html, app, reportView] = await Promise.all(['/', '/app.js', '/report-view.js'].map(path => fetch(workbench.origin + path).then(response => response.text())))
+  assert.match(html, /id="works-title">作品搜索</)
+  assert.match(html, /id="matrix-title">作品导入</)
+  assert.match(html, /默认显示全部来源/)
+  assert.match(html, /<option value="all" selected>全部<\/option>/)
+  for (const id of ['work-search', 'search-keyword', 'search-collect', 'collect-save', 'keyword-form', 'keyword-rows', 'search-enabled', 'library-filter', 'library-rows'])
+    assert.ok(html.includes(`id="${id}"`), id)
+  for (const gone of ['id="view-keywords"', 'data-view="keywords"', 'data-works-tab"', 'id="works-monitor-pane"', 'id="sync-works-data"', '监控列表', '内部素人矩阵'])
+    assert.ok(!html.includes(gone), gone)
+  assert.match(app, /matrix: '作品导入'/)
+  assert.match(app, /source: values\.source \|\| 'all'/)
+  assert.match(reportView, /internal: '作品导入'/)
+  for (const text of [app, reportView]) {
+    assert.ok(!text.includes('内部素人矩阵') && !text.includes('worksTab') && !text.includes('loadWorks('), 'old monitor wording or tab state')
+  }
+})
+
+test('address fragments reach views only by exact match against a fixed table', async () => {
+  const [app, html] = await Promise.all([source('app.js'), source('index.html')])
+  // 解析函数依赖地址栏，单独拿出来执行：路由表和解析逻辑都是纯函数，不碰 DOM。
+  const start = app.indexOf('const routes = Object.freeze(')
+  const parseHash = new Function('location', `${app.slice(start, app.indexOf('function showView('))}\nreturn parseHash()`)
+  // 报告片段只表达「打开一份报告」的意图，后面的内容原样留给 openReport 去清单里匹配。
+  const views = { '': 'overview', '#overview': 'overview', '#works': 'works', '#keywords': 'works', '#report': 'reports', '#report/': 'reports', '#report/abc': 'report', '#report//': 'report', '#report/<img src=x>': 'report' }
+  for (const [hash, view] of Object.entries(views)) assert.deepEqual(parseHash({ hash }), { view }, hash)
+  // 不在表里的片段一律不切换：大小写、查询串、编码、对象原型上的名字都不例外。
+  for (const hash of ['#Report/abc', '#works?x=1', '#%77orks', '#reportx', '#report?x=1', '#constructor', '#__proto__', '#toString']) assert.equal(parseHash({ hash }), null, hash)
+  assert.deepEqual(parseHash({ hash: '#' }), { view: 'overview' })
+  // 每个导航项都有路由和对应的视图容器；路由的目标也都是存在的视图容器。
+  const table = [...app.match(/const routes = Object\.freeze\(\[([^\n]*)\]\)/)[1].matchAll(/\['(\w+)', '(\w+)'\]/g)].map(([, fragment, target]) => [fragment, target])
+  const sections = new Set([...html.matchAll(/<section id="view-(\w+)"/g)].map(match => match[1]))
+  // 路由的目标都是存在的视图容器
+  for (const [fragment, target] of table) assert.ok(sections.has(target), fragment)
+  // 除旧书签 #keywords 外，片段与视图同名；一个片段只指向一个视图。
+  assert.deepEqual(table.filter(([fragment, target]) => fragment !== target), [['keywords', 'works']])
+  assert.equal(new Set(table.map(([fragment]) => fragment)).size, table.length)
+  const navViews = [...html.matchAll(/<a class="nav-link" href="#(\w+)" data-view="\1"/g)].map(match => match[1])
+  assert.ok(navViews.includes('works') && navViews.includes('matrix') && !navViews.includes('report'))
+  for (const view of navViews) {
+    assert.ok(table.some(([fragment, target]) => fragment === view && target === view), view)
+    assert.ok(html.includes(`id="${view}-title"`), view)
+  }
+})
+
+test('report addresses select a snapshot only by exact match against the server list', async () => {
+  assert.equal(reportHash('r1'), '#report/r1')
+  assert.equal(reportHash('a/b c'), '#report/a%2Fb%20c')
+  const reports = [{ id: 'r1' }, { id: 'a/b' }]
+  assert.equal(matchReport(reportHash('r1'), reports), reports[0])
+  assert.equal(matchReport(reportHash('a/b'), reports), reports[1])
+  for (const address of ['#report/', '#report/r2', '#report/R1', '#report/r1/', '#report/' + encodeURIComponent('<img src=x>'), '#report/a%2fb', '#works', ''])
+    assert.equal(matchReport(address, reports), null, address)
+  assert.equal(matchReport('#report/r1', []), null)
+  assert.equal(matchReport('#report/r1', undefined), null)
+  // 地址栏里的内容从不成为请求目标：指向内网或其它主机的地址在清单里匹配不上，页面直接显示空状态。
+  for (const address of ['#report//10.0.0.1/health', '#report/http://127.0.0.1:4770/', '#report/\\evil.example\\x', '#report/..%2F..%2Fconfig.json', '#report/?next=http://evil.example'])
+    assert.equal(matchReport(address, reports), null, address)
+  // 即使清单里的 id 本身长得像地址，编码后也只是固定前缀下的一个路径段，带不出协议或主机。
+  const shaped = [{ id: '//evil.example/report' }, { id: 'http://10.0.0.1/' }]
+  for (const report of shaped) {
+    const path = `/reports/${encodeURIComponent(report.id)}`
+    assert.equal(matchReport(reportHash(report.id), shaped), report)
+    assert.ok(path.startsWith('/reports/') && !path.slice('/reports/'.length).includes('/') && !path.includes(':'), path)
+  }
+  // 打开报告时，发往接口的 id 取自清单命中的那一份；清单里没有的地址在页面内说明，不走错误横幅。
+  const app = await source('app.js')
+  assert.match(app, /const target = matchReport\(hash, reports\)\s+if \(!target\) \{ \$\('report-stage'\)\.innerHTML = EmptyState\(missingReportText\); return \}\s+snapshot = await request\(`\/reports\/\$\{encodeURIComponent\(target\.id\)\}`\)/)
+  assert.match(app, /if \(error\.code === 'report_not_found'\) \{ \$\('report-stage'\)\.innerHTML = EmptyState\(missingReportText\); return \}/)
+})
+
+test('workbench markup keeps navigation, numeric columns and row checkboxes accessible', async () => {
+  const [html, css, medStudio] = await Promise.all([source('index.html'), source('styles.css'), source('med-studio.js')])
+  assert.match(html, /<html lang="zh-CN">/)
+  assert.match(html, /<button[^>]*id="nav-toggle"[^>]*aria-expanded="false" aria-controls="app-nav"/)
+  assert.ok(html.includes('id="nav-backdrop"') && html.includes('class="skip-link"'))
+  for (const [, id] of html.matchAll(/<ul class="nav-list" aria-labelledby="([^"]+)"/g)) assert.ok(html.includes(`id="${id}"`), id)
+  const tableOf = view => { const section = html.slice(html.indexOf(`<section id="view-${view}"`)); return section.slice(0, section.indexOf('</table>')) }
+  // 列多的表用固定布局；纯数字列右对齐并使用等宽数字。
+  for (const [view, marker] of [['tasks', 'class="col-counts num"'], ['works', 'class="col-metrics num"'], ['soyoung', 'table-fixed soyoung-table']])
+    assert.ok(tableOf(view).includes(marker), `${view}: ${marker}`)
+  assert.match(tableOf('accounts'), /<th class="num">粉丝<\/th><th class="num">作品数<\/th><th class="num">点赞 \/ 评论 \/ 分享<\/th>/)
+  assert.match(css, /\.num \{ text-align: right; font-variant-numeric: tabular-nums lining-nums; \}/)
+  assert.match(css, /\.check-hit \{ display: inline-flex; margin: calc\(-1 \* var\(--spacing-4\)\); padding: var\(--spacing-4\);/)
+  assert.match(medStudio, /<label class="check-hit"><input type="checkbox" data-soyoung-check="\$\{esc\(item\.slug\)\}" aria-label="选择 \$\{esc\(item\.name\)\}"/)
+  // 表格比卡片宽时在卡片内滚动，操作列吸附在右缘；容器窄于 560px 时取消吸附。
+  assert.match(css, /\.table-wrap \{ overflow-x: auto; \}/)
+  assert.match(css, /\.table-fixed \{ table-layout: fixed; \}/)
+  assert.match(css, /\.table-wrap \{ container-type: inline-size; \}/)
+  assert.match(css, /@container \(width < 560px\) \{\s+[^\n]* \{ position: static; box-shadow: none; \}/)
+  // 宽于 1260px 侧栏常驻，否则是抽屉：收起时整块不可见，不参与 Tab 顺序。
+  assert.match(css, /@media \(max-width: 1260px\) \{[\s\S]*?\.app-nav \{[\s\S]*?visibility: hidden;[\s\S]*?\.nav-toggle \{ display: inline-flex; \}\s+\}/)
+  // 每页最多一个实心主按钮；破坏性操作只用红色描边，不与实心主按钮叠加。
+  for (const section of html.split('<section id="view-').slice(1)) {
+    const view = section.slice(0, section.indexOf('"'))
+    assert.ok((section.match(/class="button primary"/g) || []).length <= 1, view)
+  }
+  assert.ok(html.includes('class="button primary"') && html.includes('class="button danger"'))
+  assert.ok(!/class="[^"]*\bprimary\b[^"]*\bdanger\b|class="[^"]*\bdanger\b[^"]*\bprimary\b/.test(html))
+  // 图标只用内联 SVG，一律对辅助技术隐藏，由文字或 aria-label 提供名称；不使用 emoji。
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u
+  const icons = html.match(/<svg class="icon"/g) || []
+  assert.ok(icons.length >= 20)
+  assert.equal((html.match(/<svg class="icon" aria-hidden="true">/g) || []).length, icons.length)
+  for (const text of [html, medStudio, await source('app.js')]) {
+    assert.ok(!new RegExp(emoji.source, 'u').test(text))
+    assert.equal((text.match(/<svg class="icon" aria-hidden="true">/g) || []).length, (text.match(/<svg class="icon"/g) || []).length)
+  }
+})
+
+test('shared business components communicate unknown values and Chinese completeness states', () => {
+  const unknown = StatCard({ value: null, label: '收藏', description: '未知' })
+  assert.match(unknown, /未获取/); assert.ok(!unknown.includes('data-metric='))
+  assert.match(StatCard({ value: 0, label: '作品', description: '' }), /data-metric="0"/)
+  assert.match(Badge('interrupted'), /已中断/)
+  assert.match(Badge('disabled'), /已停用/)
+  assert.match(Badge('resolved'), /已识别链接/)
+  assert.equal(TaskItemLabel({ item_key: 'input:0', work_id: '12345' }), '链接解析 · 第 1 条')
+  assert.equal(TaskItemLabel({ item_key: 'work:12345', work_id: '12345' }), '作品采集结果')
+  assert.match(Reason('verification_required'), /人工验证/)
+  assert.match(Reason('comments_page_budget'), /页数或数量上限/)
+  assert.match(explainCode('reply_targets_budget_exhausted'), /回复尚未展开/)
+  assert.ok(!EmptyState('<img src=x>', { columns: 4 }).includes('<img'))
+  assert.ok(!StatCard({ value: 12, label: '<svg onload=alert(1)>', description: '' }).includes('<svg'))
+})
+
+test('online and offline renderers share snapshot metrics and explain quality flags without AI labels', async () => {
+  const live = renderReport(snapshot)
+  const offline = await buildReportHtml(snapshot)
+  assert.match(renderReport({ ...snapshot, filters: { ...snapshot.filters, source: 'internal' } }), /作品导入/)
+  assert.match(live, /累计点赞量/)
+  assert.match(live, /data-count="120"/)
+  assert.match(live, /已知 0 \/ 2/)
+  assert.match(live, /达到本轮采集页数或数量上限/)
+  assert.match(offline, /"likes":\{"value":120,"knownWorks":1,"totalWorks":2\}/)
+  // 离线报告是一份自包含的单文件：脚本和样式内嵌，不引用工作台的任何资源，也不联网。
+  for (const text of [live, offline]) assert.ok(!/rareui\.com|\/generated\//.test(text))
+  assert.ok(!/<script[^>]+src=|<link[^>]+href="(?!data:)/.test(offline))
+  assert.match(offline, /connect-src 'none'/)
+})
+
+
+test('invalid dates cannot inject HTML into any list or comment card', () => {
+  const attack = '<button data-jump="matrix">injected</button>'
+  assert.equal(formatTimestamp(attack), '时间无效')
+  assert.equal(formatTimestamp('not a date'), '时间无效')
+  assert.equal(formatTimestamp(null), '时间未知')
+  assert.equal(formatTimestamp({ value: attack }), '时间无效')
+  assert.match(formatTimestamp('2026-11-18T00:00:00Z'), /2026/)
+  const card = CommentCard({ cid: 'c1', content: '正常评论', published_at: attack })
+  assert.ok(!card.includes('<button'))
+  assert.match(card, /时间无效/)
+})
+
+test('comments distinguish root thread from different actual reply targets and escape both', () => {
+  const common = { cid: 'reply1', parent_cid: 'root1', root_comment_id: 'root1', content: '回复', published_at: '2026-11-18T00:00:00Z' }
+  const first = CommentCard({ ...common, reply_to_comment_id: 'target-a', reply_to_name: '用户甲' }, new Set(['root1']))
+  const second = CommentCard({ ...common, cid: 'reply2', reply_to_comment_id: 'target-b', reply_to_name: '用户乙' }, new Set(['root1']))
+  assert.match(first, /所属评论线程：root1/); assert.match(second, /所属评论线程：root1/)
+  assert.match(first, /实际回复对象：名称：用户甲 · 评论 ID：target-a/)
+  assert.match(second, /实际回复对象：名称：用户乙 · 评论 ID：target-b/)
+  assert.match(CommentCard({ cid: 'r3', reply_to_name: '仅知名称' }), /实际回复对象：名称：仅知名称/)
+  const missing = CommentCard(common)
+  assert.match(missing, /未获取，不能推断为线程首评/)
+  assert.match(missing, /一级评论未采到/)
+  const malicious = CommentCard({ ...common, root_comment_id: '<img src=x>', reply_to_name: '<script>alert(1)</script>', reply_to_comment_id: '<button data-jump="matrix">' })
+  assert.ok(!malicious.includes('<img')); assert.ok(!malicious.includes('<script')); assert.ok(!malicious.includes('<button'))
+  assert.match(malicious, /&lt;script&gt;/)
+})
+
+test('exchange mapping renders untrusted labels as text and restricts metric column types', () => {
+  const html = mappingOptions([{ key: 'fld" onclick="bad', label: '<script>bad</script>' }])
+  assert.ok(!html.includes('<script>')); assert.ok(!html.includes('value="fld" onclick='))
+  assert.equal(writebackFieldAllowed('aweme_id', { type: 2 }), false)
+  assert.equal(writebackFieldAllowed('aweme_id', { type: 1 }), true)
+  assert.equal(writebackFieldAllowed('url', { type: 15 }), true)
+  assert.equal(writebackFieldAllowed('share_count', { type: 1 }), false)
+  assert.equal(statusLabel('uncertain'), '结果待核对')
+})
+
+test('评论导出链接带真实 .csv 文件名，导出取全部筛选结果，页面没有内联脚本或样式', async t => {
+  const workbench = await serve(t)
+  const [html, exchange] = await Promise.all([source('index.html'), source('exchange.js')])
+  // 下载链接自带文件名：download 属性会覆盖响应头里的文件名，值必须是 .csv，否则用户拿到的是没有扩展名的文件。
+  const link = html.match(/<a id="comments-export"[^>]*>/)
+  assert.ok(link, '评论导出链接存在')
+  const fileName = link[0].match(/download="([^"]*)"/)
+  assert.ok(fileName, '评论导出链接带 download 属性')
+  assert.ok(fileName[1].endsWith('.csv'), fileName[1])
+  // 文案、class、id 不变。
+  assert.match(html, /<a id="comments-export" class="button" download="[^"]+\.csv">导出筛选结果 CSV<\/a>/)
+  // 文件名与管道侧 comments-full-<date>.csv 一致；日期取 Asia/Shanghai 当天，不是 UTC（东八区凌晨跨日）。
+  assert.equal(commentsExportFileName(new Date('2026-12-05T04:00:00Z')), 'comments-full-2026-12-05.csv')
+  assert.equal(commentsExportFileName(new Date('2026-12-04T16:30:00Z')), 'comments-full-2026-12-05.csv')
+  assert.equal(commentsExportFileName(new Date('2026-12-04T15:59:00Z')), 'comments-full-2026-12-04.csv')
+  assert.match(commentsExportFileName(), /^comments-full-\d{4}-\d{2}-\d{2}\.csv$/)
+  // 导出链接只带筛选条件，不带分页参数：导出的是全部筛选结果，不是当前这一页。
+  assert.equal(commentsExportUrl({ q: '医美', limit: '100', offset: '200' }), '/douyin-pipeline/api/comments?q=%E5%8C%BB%E7%BE%8E&format=fullcsv')
+  assert.equal(commentsExportUrl({}), '/douyin-pipeline/api/comments?format=fullcsv')
+  // href 与 download 在同一处同步更新：筛选变化后文件名与内容不会脱节。
+  const href = exchange.indexOf('exportLink.href = commentsExportUrl(params)')
+  const download = exchange.indexOf('exportLink.download = commentsExportFileName()')
+  assert.ok(href > 0 && download > href && download - href < 200, 'href 与 download 一起设置')
+  // 页面没有内联脚本、内联样式或事件处理属性（CSP 是 script-src 'self'; style-src 'self'）。
+  const body = await (await fetch(`${workbench.origin}/`)).text()
+  assert.ok(!/<style\b|<script(?![^>]*\ssrc=)|\son[a-z]+=/i.test(body), '页面没有内联样式、内联脚本或事件处理属性')
+  assert.ok(!/\sstyle=|\son[a-z]+=/i.test(link[0]), '导出链接自身没有内联样式或事件处理属性')
+})
+
+test('dynamic Field enhancement keeps unique IDs and each label points to its own control', () => {
+  const controls = []
+  const doc = { getElementById: id => controls.find(control => control.id === id) || null }
+  const make = () => { const control = { id: '', ownerDocument: doc, classList: { add() {} } }; controls.push(control); return { control, label: { querySelector: () => control, classList: { add() {} } } } }
+  const first = make(), second = make(), third = make()
+  Field(first.label); Field(second.label); Field(third.label)
+  assert.equal(new Set(controls.map(control => control.id)).size, 3)
+  for (const item of [first, second, third]) assert.equal(doc.getElementById(item.label.htmlFor), item.control)
+  const stable = first.control.id; Field(first.label); assert.equal(first.control.id, stable)
+})
+
+test('async button completion preserves last-page disabled state instead of enabling page 3 of 2', () => {
+  const button = { disabled: false, setAttribute() {}, removeAttribute() {} }
+  const finish = beginBusy(button)
+  assert.equal(button.disabled, true)
+  assert.equal(beginBusy(button), null)
+  setDisabled(button, 30 + 30 >= 31)
+  finish()
+  assert.equal(button.disabled, true)
+  assert.equal(beginBusy(button), null)
+  setDisabled(button, false)
+  const again = beginBusy(button); setDisabled(button, false); again()
+  assert.equal(button.disabled, false)
+})
+
+test('committed imports keep deletion status distinct from unsubmitted previews', () => {
+  assert.equal(importStatusLabel({ status: 'committed', jobDeleted: true, deletedJobId: 'job-old' }), '任务已删除（已采数据保留）')
+  assert.equal(importStatusLabel({ status: 'committed' }), '已提交采集')
+  assert.equal(importStatusLabel({ status: 'preview' }), '待提交')
+})
+
+test('连不上管道的报错横幅在管道恢复在线后自动撤掉，其他报错仍只由用户关闭', async () => {
+  const app = await source('app.js')
+  // 只有「连不上管道」这一类报错会被自动撤掉：后端停止后重启、崩溃后自动拉起之后，
+  // 横幅不该还在说连不上，和旁边的「管道在线」互相矛盾。
+  assert.match(app, /state\.errorOffline = error\.code === 'pipeline_unreachable' \|\| error\.code === 'network'/)
+  assert.match(app, /if \(online && state\.errorOffline\) \{ state\.errorOffline = false; \$\('error-banner'\)\.hidden = true \}/)
+  // 隐藏入口只有两个：恢复在线时的撤掉，和用户点的关闭按钮。别的报错不会被误撤。
+  assert.equal((app.match(/\$\('error-banner'\)\.hidden = true/g) || []).length, 2)
+})
+
+test('写请求头优先用桌面壳下发的启动令牌，无桥时回落静态标记', async () => {
+  const app = await source('app.js')
+  // 桥在同源父窗口上（插件 iframe 没有 preload，build 6 打包实测）；先本窗口后 parent，跨源取父会抛错被吞掉。
+  assert.match(app, /return window\.dshDesktop \?\? window\.parent\?\.dshDesktop \?\? null \} catch \{ return null \}/)
+  // 令牌经 preload 桥异步取一次；取不到（独立部署/旧包）保持静态标记。
+  assert.match(app, /hostBridge\?\.workbenchWriteToken\?\.\(\)/)
+  assert.match(app, /if \(typeof token === 'string' && token\) writeHeaderValue = token/)
+  // 所有写请求统一走同一个头变量，页面里不允许再有写死的标记。
+  assert.match(app, /'X-Douyin-Request': writeHeaderValue/)
+  assert.equal((app.match(/'X-Douyin-Request':/g) || []).length, 1)
+})
+
+test('采集后端启停入口只在有 preload 桥时出现，停止走确认弹窗', async () => {
+  const app = await source('app.js')
+  const html = await source('index.html')
+  // 无桥（独立部署）时控制区完全不渲染，按钮由桥的状态决定显隐。
+  assert.match(app, /const backendBridge = hostBridge\?\.backend \?\? null/)
+  assert.match(app, /if \(!backendBridge\) return/)
+  assert.match(app, /\$\('backend-stop'\)\.hidden = !enabled/)
+  assert.match(app, /\$\('backend-start'\)\.hidden = enabled/)
+  // 停止走共用确认弹窗（停止＝停止并停用，重启应用不自动拉起），启动必须是 setEnabled(true)——
+  // 停用状态下 start() 会空转。
+  assert.match(app, /title: '停止采集后端\？', action: '确认停止'/)
+  assert.match(app, /await backendBridge\.stop\(\)/)
+  assert.match(app, /await backendBridge\.setEnabled\(true\)/)
+  // 轮询与手动刷新都带出后端状态，顶栏结构默认隐藏。
+  assert.match(app, /const reload = async \(\) => \{ await loadBackendControls\(\); await loadHealth\(\); await loadView\(\) \}/)
+  assert.match(app, /await loadBackendControls\(\); await loadHealth\(\)/)
+  assert.match(html, /id="backend-controls"[^>]*hidden/)
+  assert.match(html, /id="backend-state-badge"/)
+  assert.match(html, /id="backend-stop"/)
+  assert.match(html, /id="backend-start"/)
+})
+
+test('任务页 3 秒轮询、其他视图 10 秒，跑完一轮再排下一次', async () => {
+  const app = await source('app.js')
+  // 任务页看的是进行中的任务：暂停/恢复的过渡状态最多 3 秒可见，其他视图维持 10 秒省电。
+  assert.match(app, /state\.view === 'tasks' \? 3_000 : 10_000/)
+  // 自排程（跑完再排，不叠加）：页面隐藏时由 poll 自身的守卫短路。
+  assert.match(app, /void poll\(\)\.finally\(schedulePoll\)/)
+  assert.match(app, /clearTimeout\(timer\)/)
+  assert.doesNotMatch(app, /setInterval\(poll/)
+})
+
+test('失败任务的同一条提示只渲染一次', async () => {
+  const app = await source('app.js')
+  // 不完整标记与错误码常落到同一条兜底文案（数据状态需要核对）：先收集再去重。
+  assert.match(app, /const notes = job => \{/)
+  assert.match(app, /const list = \[\.\.\.flagList\(job\.incomplete_flags\)\.map\(Reason\)\]/)
+  assert.match(app, /\[\.\.\.new Set\(list\)\]\.map/)
+  // 旧的两段式内联渲染不应残留在完整表格行里。
+  assert.doesNotMatch(app, /flagList\(job\.incomplete_flags\)\.map\(flag => `<small>\$\{Reason/)
+})
+
+test('提示条 10 秒自动消失，主容器不再把横幅行拉伸到半屏', async () => {
+  const app = await source('app.js')
+  const css = await source('styles.css')
+  // announce 重置计时；手动关闭同样清掉，之后的新提示仍有完整的 10 秒。
+  assert.match(app, /clearTimeout\(noticeTimer\)/)
+  assert.match(app, /noticeTimer = setTimeout\(\(\) => \{ \$\('notice'\)\.hidden = true \}, 10_000\)/)
+  assert.match(app, /\$\('close-notice'\)\.addEventListener\('click', \(\) => \{ \$\('notice'\)\.hidden = true; clearTimeout\(noticeTimer\) \}\)/)
+  // .app-main 是 flex:1 占满全高的 grid：默认 align-content:stretch 会把可见横幅行拉到半屏
+  // （2026-12-07 用户截图实测），必须显式 start。
+  assert.match(css, /\.app-main \{[^}]*align-content: start/)
+})

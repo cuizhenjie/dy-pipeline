@@ -37,6 +37,8 @@ import {
   type MessageBoxOptions
 } from 'electron'
 import { HarnessShell } from './harness-shell'
+import { backendService } from './backend-service'
+import { registerWorkbenchWriteTokenIpc, workbenchWriteToken } from './workbench-token'
 import { HARNESS_SHELL_URL, HARNESS_BOOT_DOCUMENT_CHANNEL, HARNESS_BOOT_CHANNEL, HARNESS_BOOT_FAILED_CHANNEL, isHarnessShellUrl, isHarnessBootPage } from '../shared/harness-boot'
 import {
   DEFAULT_HARNESS_PORT,
@@ -45,7 +47,8 @@ import {
   extractPluginFailureReferences,
   HarnessRuntime,
   resolveShellEnvironment,
-  prewarmShellEnvironment
+  prewarmShellEnvironment,
+  withHarnessShellContentSecurityPolicy
 } from './runtime/harness-runtime'
 import { load3coolRuntimeEnv, seed3coolHome } from './state/3cool-runtime'
 import { PRODUCT_NAME, PRODUCT_USER_DATA_DIR } from '../shared/product-brand'
@@ -168,13 +171,15 @@ import {
   type WindowFocusIntent
 } from './window-raise'
 import {
-  checkForUpdates,
+  checkForUpdates as checkForUpdatesUnchecked,
+  getUpdateStatus,
   registerUpdateHandlers,
   startUpdateManager,
   stopUpdateManager,
   getApplicationRollbackStatus,
   rollbackApplication
 } from './update/update-manager'
+import { shouldCheckForUpdates, UPDATE_CHECK_ENV_FLAG } from './update/update-check-policy'
 import type { RuntimeSnapshot } from '../shared/contracts'
 import { rollbackUnavailableDescription } from './update/rollback-description'
 import {
@@ -2037,6 +2042,21 @@ function assertTrustedSafeModeManagerEvent(event: IpcMainInvokeEvent): void {
   }
 }
 
+/**
+ * Fork gate around every update check this process starts on its own (menu
+ * items, the About dialog). The stock manager is untouched; when checks are
+ * off the call is a logged no-op instead of a request to the upstream feed.
+ */
+async function checkForUpdates(manual = false): Promise<void> {
+  if (!shouldCheckForUpdates()) {
+    console.info(
+      `[updater] update checks are disabled in this fork; set ${UPDATE_CHECK_ENV_FLAG}=1 to restore them`
+    )
+    return
+  }
+  await checkForUpdatesUnchecked(manual)
+}
+
 async function showAbout(window: BrowserWindow): Promise<void> {
   const locale = harnessLocale()
   const info = {
@@ -3453,7 +3473,7 @@ async function showMobilePairing(): Promise<void> {
     const options: MessageBoxOptions = {
       type: 'info',
       message: 'Harness is still starting.',
-      detail: 'Wait until DSH Desktop is ready, then connect your phone again.',
+      detail: 'Wait until herness is ready, then connect your phone again.',
       buttons: ['OK']
     }
     await (mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options))
@@ -3512,10 +3532,15 @@ async function bootstrap(): Promise<void> {
   harnessShell = new HarnessShell({
     frontendRoot: join(bundledRuntimeRoot(), 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist')
   })
-  installDesktopProtocol(desktopResourcePath, request => harnessShell.handle(request))
+  installDesktopProtocol(desktopResourcePath, withHarnessShellContentSecurityPolicy(request => harnessShell.handle(request)))
   if (process.platform === 'darwin') app.dock?.setIcon(desktopIconPath())
   launchDirectory = await ensureLaunchRoot(app.getPath('userData'))
   registerUpdateHandlers({ locale: harnessLocale })
+  // The stock handler reaches the upstream release feed directly; route the
+  // renderer's manual check through the fork gate instead. No-op when checks
+  // are off, identical behavior when DSH_ALLOW_UPDATE_CHECK=1.
+  ipcMain.removeHandler('updates:check')
+  ipcMain.handle('updates:check', () => checkForUpdates(true).then(() => getUpdateStatus()))
   nativeTheme.themeSource = harnessThemePreference()
   ensureTray()
   const dshHome = join(app.getPath('userData'), 'harness')
@@ -3539,7 +3564,14 @@ async function bootstrap(): Promise<void> {
     pnpmEntryPath: bundledPnpmEntryPath(),
     pnpmRunnerPath: bundledPnpmRunnerPath(),
     hideConsoleBootstrapPath: hideConsoleBootstrapPath(),
-    extraEnvironment: load3coolRuntimeEnv(desktopResourcePath('3cool-runtime.env'), process.env),
+    extraEnvironment: {
+      ...load3coolRuntimeEnv(desktopResourcePath('3cool-runtime.env'), process.env, join(app.getPath('userData'), '3cool-runtime.env')),
+      // 管道端口可能回退到 4771..4789；宿主子进程 env 来自登录 shell 捕获，
+      // 不继承主进程 process.env，必须经 extraEnvironment 显式传入实际地址。
+      ...(process.env.PIPELINE_BASE_URL ? { PIPELINE_BASE_URL: process.env.PIPELINE_BASE_URL } : {}),
+      // 写请求令牌：页面从 preload 桥取同一个值，插件宿主用它校验写请求。
+      ...(process.env.WORKBENCH_WRITE_TOKEN ? { WORKBENCH_WRITE_TOKEN: process.env.WORKBENCH_WRITE_TOKEN } : {})
+    },
     // Keep the Harness origin stable across launches. These ports are separate
     // from the production/development mobile bridge ports (43127/43128).
     preferredPort: developmentConfig.harnessPort,
@@ -3924,25 +3956,32 @@ async function bootstrap(): Promise<void> {
     return { ok: true }
   })
   if (!developmentBuild) {
-    startUpdateManager({
-      canCheckAutomatically: () => runtime.snapshot().phase === 'ready' && !safeModeVisible && !failureRecoveryVisible,
-      installFailed: async () => {
-        quitting = false
-        if (!failureRecoveryVisible) void showPluginRecovery({
-          message: harnessLocale() === 'zh' ? '应用安装未完成，请选择下一步处理方式。' : 'Application installation did not finish. Choose what to do next.'
-        })
-      },
-      prepareToInstall: async () => {
-        await runtime.stop()
-        const dshHome = join(app.getPath('userData'), 'harness')
-        await quarantineInstalledLaunchAgentsForUpdate(dshHome)
-        quitting = true
-        // NSIS may force-kill before will-quit; clear the marker so the next
-        // launch does not treat this intentional update as an unclean-exit.
-        desktopDiagnostics?.markCleanExit()
-        stopUpdateManager()
-      }
-    })
+    // Fork default: no startup, interval, or resume update checks. The stock
+    // feed belongs to upstream dataelement, whose releases would replace this
+    // fork; set DSH_ALLOW_UPDATE_CHECK=1 to restore the stock behavior.
+    if (!shouldCheckForUpdates()) {
+      console.info(`[updater] automatic update checks are disabled in this fork; set ${UPDATE_CHECK_ENV_FLAG}=1 to restore them`)
+    } else {
+      startUpdateManager({
+        canCheckAutomatically: () => runtime.snapshot().phase === 'ready' && !safeModeVisible && !failureRecoveryVisible,
+        installFailed: async () => {
+          quitting = false
+          if (!failureRecoveryVisible) void showPluginRecovery({
+            message: harnessLocale() === 'zh' ? '应用安装未完成，请选择下一步处理方式。' : 'Application installation did not finish. Choose what to do next.'
+          })
+        },
+        prepareToInstall: async () => {
+          await runtime.stop()
+          const dshHome = join(app.getPath('userData'), 'harness')
+          await quarantineInstalledLaunchAgentsForUpdate(dshHome)
+          quitting = true
+          // NSIS may force-kill before will-quit; clear the marker so the next
+          // launch does not treat this intentional update as an unclean-exit.
+          desktopDiagnostics?.markCleanExit()
+          stopUpdateManager()
+        }
+      })
+    }
   }
   developmentRepairDemo = createDevelopmentRepairDemo({
     enabled: developmentBuild && !app.isPackaged && process.env.DSH_DEV_REPAIR_DEMO === '1',
@@ -4010,7 +4049,7 @@ if (isDaemonLaunch(process.env, process.platform)) {
   configureAppIdentity()
   seed3coolHome(
     join(app.getPath('userData'), 'harness'),
-    load3coolRuntimeEnv(desktopResourcePath('3cool-runtime.env'), process.env)
+    load3coolRuntimeEnv(desktopResourcePath('3cool-runtime.env'), process.env, join(app.getPath('userData'), '3cool-runtime.env'))
   )
   configureApplicationLocale()
   configureGpuFallback()
@@ -4043,7 +4082,27 @@ if (isDaemonLaunch(process.env, process.platform)) {
       }
     })
     registerDesktopScheme()
-    app.whenReady().then(bootstrap).catch((error: unknown) => {
+    // 写令牌先于任何窗口与插件宿主就绪：env 给插件宿主校验，IPC 给页面下发。
+    workbenchWriteToken()
+    registerWorkbenchWriteTokenIpc()
+    app.whenReady().then(async () => {
+      // 采集后端不依赖 Harness 启动完成，尽早并行拉起，避免被 boot 阻塞。
+      void backendService.start().catch((error: unknown) => {
+        console.warn('[backend] startup failed', error)
+      })
+      // 插件宿主（dsh-douyin-pipeline/lib/pipeline.js）读 process.env.PIPELINE_BASE_URL，
+      // 端口回退后必须用实际端口。等端口决定结算；接管旧实例的探测/终止链可能超过
+      // 毫秒级，这里 5 秒封顶：超时的极罕见场合宿主回落默认 4770，下次启动由已持久化
+      // 的 chosenPort 纠正。
+      try {
+        const port = await Promise.race([
+          backendService.resolvePort(),
+          new Promise((resolve) => { setTimeout(resolve, 5000) })
+        ])
+        if (typeof port === 'number') process.env.PIPELINE_BASE_URL = `http://127.0.0.1:${port}`
+      } catch { /* 解析失败不注入，插件回落默认 4770 */ }
+      return bootstrap()
+    }).catch((error: unknown) => {
       desktopDiagnostics?.startupFailed(error)
       showUnexpectedError(error)
       app.quit()
@@ -4078,7 +4137,7 @@ if (isDaemonLaunch(process.env, process.platform)) {
       tray = undefined
       repairAgentService?.dispose()
       repairAgentService = undefined
-      void Promise.all([runtime.stop(), mobileBridge?.stop()]).finally(() => app.quit())
+      void Promise.all([runtime.stop(), mobileBridge?.stop(), backendService.stop()]).finally(() => app.quit())
     })
   }
 }

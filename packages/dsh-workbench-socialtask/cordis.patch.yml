@@ -1,0 +1,5 @@
+# 社交任务工作台：页面由客户端半片整页承载，服务端半片只负责把本包挂进插件树。
+# 浏览器半片由 package.json 的 dsh.client 声明加载。
+- insert:
+    - id: workbench-socialtask
+      name: 'dsh-workbench-socialtask'

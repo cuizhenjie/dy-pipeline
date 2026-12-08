@@ -3,6 +3,7 @@ const verifyPackagedPptRuntime = require('./verify-packaged-ppt-runtime.cjs')
 const { afterPack: verifyOfficeRuntime } = require('./verify-office-runtime.cjs')
 const { verifyAsarUnpack } = require('./verify-asar-unpack.cjs')
 const { verifyPackagedHarness } = require('./verify-packaged-harness.cjs')
+const { verifyPackagedBackend } = require('./verify-packaged-backend.cjs')
 
 /** electron-builder afterPack: package-content gates run before signing. */
 module.exports = async function afterPack(context) {
@@ -14,4 +15,5 @@ module.exports = async function afterPack(context) {
   await verifyPackagedHarness(context)
   await verifyPackagedPptRuntime(context)
   await verifyOfficeRuntime(context)
+  verifyPackagedBackend(context)
 }

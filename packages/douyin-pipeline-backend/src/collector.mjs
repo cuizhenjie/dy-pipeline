@@ -1,0 +1,210 @@
+// Read-only adapter for DDR's local collector. Pagination results always carry
+// their stop reason; an exhausted budget is never reported as a complete crawl.
+// DDR can surface a direct API error or its browser-import wrapper. All of these
+// require explicit operator action/cooldown; continuing another job is unsafe.
+// session_expired is deliberately excluded: it refers to an explore pagination
+// session, not necessarily the account login. collector_busy is also transient.
+export const BLOCKING_CODES = new Set([
+  "verification_required", "login_required", "not_paired",
+  "session_rejected", "rate_limited", "browser_reconnect_required", "browser_import_failed",
+  "direct_session_missing", "account_mismatch", "videos_read_disabled",
+]);
+
+export class CollectorError extends Error {
+  constructor(code, message, status) { super(message ?? code); this.code = code; this.status = status; }
+}
+
+export class CollectorClient {
+  constructor(cfg) {
+    this.cfg = cfg;
+    this.queue = Promise.resolve();
+    this.lastCallAt = 0;
+    this.pairToken = null;
+    this.readGuard = null;
+  }
+
+  setReadGuard(guard) { this.readGuard = guard; }
+  #checkRead(options) { this.readGuard?.(options); }
+
+  async #serial(task) {
+    const run = this.queue.catch(() => {}).then(async () => {
+      const gap = (this.cfg.requestDelayMs ?? 800) - (Date.now() - this.lastCallAt);
+      if (gap > 0) await new Promise((resolve) => setTimeout(resolve, gap));
+      this.lastCallAt = Date.now();
+      return task();
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  async #ensurePair() {
+    if (this.pairToken) return;
+    this.#checkRead();
+    const response = await fetch(new URL("/v1/pairing-code", this.cfg.baseUrl), { signal: AbortSignal.timeout(10_000) });
+    const challenge = await response.json();
+    if (!response.ok || !challenge.code) throw new CollectorError(challenge.error ?? "pair_failed", "本地采集器配对失败", response.status);
+    this.#checkRead();
+    const paired = await fetch(new URL("/v1/pair", this.cfg.baseUrl), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: challenge.code }), signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await paired.json();
+    if (!paired.ok || !payload.token) throw new CollectorError(payload.error ?? "pair_failed", "本地采集器配对失败", paired.status);
+    this.pairToken = payload.token;
+  }
+
+  // The collector keeps pairing sessions in memory only, so a collector
+  // restart invalidates every token the client still holds. Re-pairing is a
+  // local operation that needs no operator, so a rejected token is recoverable
+  // here instead of failing the job and pausing the whole queue.
+  async #recoverPairing() {
+    this.pairToken = null;
+    try { await this.#ensurePair(); }
+    catch (error) {
+      if (error.jobControl || error.blocking) throw error;
+      // A collector that answers but refuses to pair is the operator's case.
+      // A collector that is simply unreachable keeps its own failure shape.
+      if (error instanceof CollectorError) throw new CollectorError("not_paired", "采集器需要重新配对", error.status ?? 401);
+      throw error;
+    }
+  }
+
+  async #decode(response) {
+    try { return await response.json(); }
+    catch { throw new CollectorError("schema_changed", "采集器未返回有效 JSON", response.status); }
+  }
+
+  async #authed(method, route, body, timeoutMs) {
+    this.#checkRead();
+    await this.#ensurePair();
+    this.#checkRead();
+    return fetch(new URL(route, this.cfg.baseUrl), {
+      method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.pairToken}` },
+      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+
+  async read(body) {
+    return this.#serial(async () => {
+      let response = await this.#authed("POST", "/v1/explore/read", body, 120_000);
+      let payload = await this.#decode(response);
+      if (payload?.error === "not_paired") {
+        // A rejected token is recoverable: re-pair once and replay the very
+        // same read. Only a second rejection means pairing is genuinely broken
+        // and the operator has to look at the collector.
+        await this.#recoverPairing();
+        response = await this.#authed("POST", "/v1/explore/read", body, 120_000);
+        payload = await this.#decode(response);
+        if (payload?.error === "not_paired") this.pairToken = null;
+      }
+      if (!response.ok || payload?.error) {
+        throw new CollectorError(payload?.error ?? "explore_failed", payload?.message ?? `HTTP ${response.status}`, response.status);
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new CollectorError("schema_changed", "采集器响应结构异常");
+      return payload;
+    });
+  }
+
+  async closeSession(sessionIds) {
+    if (!sessionIds?.length || !this.pairToken) return;
+    return this.#serial(async () => {
+      // Cleanup must never initiate pairing after not_paired, or resume a paused
+      // collector. The provider will expire any session we cannot safely close.
+      if (!this.pairToken) return;
+      try { this.#checkRead({ cleanup: true }); } catch { return { deferred: true }; }
+      const response = await fetch(new URL("/v1/explore/close", this.cfg.baseUrl), {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.pairToken}` },
+        body: JSON.stringify({ sessionIds }), signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new CollectorError("session_cleanup_failed", "采集会话关闭失败", response.status);
+    });
+  }
+
+  async health() {
+    const response = await fetch(new URL("/v1/health", this.cfg.baseUrl), { signal: AbortSignal.timeout(10_000) });
+    if (!response.ok) throw new CollectorError("unreachable", `采集器 HTTP ${response.status}`);
+    return response.json();
+  }
+
+  static pureId(id) {
+    const text = String(id ?? "");
+    const result = text.startsWith("explore:") ? text.slice(8) : text;
+    if (!/^\d{5,30}$/u.test(result)) throw new CollectorError("invalid_work_id", "作品 ID 格式不正确", 400);
+    return result;
+  }
+
+  async #pages(request, maxPages, kind, initialSessionId = null) {
+    if (!Number.isInteger(maxPages) || maxPages < 1) throw new CollectorError("invalid_budget", "分页上限必须是正整数", 400);
+    const seen = new Map(); const flags = new Set();
+    let sessionId = initialSessionId, pages = 0, complete = false, blocked = null, errorCode = null, control = null;
+    for (let page = 0; page < maxPages; page += 1) {
+      let result;
+      try {
+        this.#checkRead();
+        result = await this.read({ ...request, ...(sessionId ? { sessionId } : {}) });
+      } catch (error) {
+        if (error.jobControl) { control = error.code; break; }
+        errorCode = error.code ?? "request_failed";
+        if (BLOCKING_CODES.has(errorCode) || error.blocking === true) blocked = errorCode;
+        if (!pages && !blocked) throw error;
+        flags.add(`${kind}_${errorCode}`);
+        break;
+      }
+      sessionId = result.sessionId ?? sessionId;
+      if (!Array.isArray(result.items)) {
+        errorCode = "schema_changed"; flags.add(`${kind}_schema_changed`); break;
+      }
+      pages += 1;
+      for (const item of result.items) {
+        if (!item || typeof item !== "object") { flags.add(`${kind}_invalid_item`); continue; }
+        // Keep ID-less comments for the storage adapter to assign a marked local identity.
+        const key = item.id ? String(item.id) : `missing:${JSON.stringify(item)}`;
+        if (!item.id) flags.add(`${kind}_missing_id`);
+        seen.set(key, item);
+      }
+      try { this.#checkRead(); }
+      catch (error) {
+        if (error.jobControl) { control = error.code; break; }
+        errorCode = error.code ?? "collection_paused";
+        blocked = errorCode; flags.add(`${kind}_${errorCode}`); break;
+      }
+      if (result.limited === true) flags.add(`${kind}_upstream_limited`);
+      if (result.offTopic === true) { flags.add("search_off_topic_stop"); break; }
+      if (result.hasMore === false) { complete = true; break; }
+      if (result.hasMore !== true) { flags.add(`${kind}_pagination_unknown`); break; }
+      if (page === maxPages - 1) flags.add(`${kind}_page_budget_exhausted`);
+    }
+    return { items: [...seen.values()], sessionId, pages, complete: complete && !flags.size && !control,
+      flags: [...flags], truncated: flags.size > 0 || Boolean(control), blocked, errorCode, control };
+  }
+
+  async searchVideos(keyword, { maxPages = this.cfg.searchMaxPages } = {}) {
+    const result = await this.#pages({ kind: "videos", query: keyword }, maxPages, "search");
+    try { if (!result.blocked) await this.closeSession(result.sessionId ? [result.sessionId] : []); }
+    catch { result.flags.push("search_session_cleanup_failed"); result.truncated = true; result.complete = false; }
+    return { ...result, offTopic: result.flags.includes("search_off_topic_stop") };
+  }
+
+  async getDetail(id) {
+    const result = await this.read({ kind: "detail", id: CollectorClient.pureId(id) });
+    try {
+      if (!result.video) throw new CollectorError("detail_empty", "作品已删除、不可见或未返回详情");
+      return result.video;
+    } finally {
+      try { await this.closeSession(result.sessionId ? [result.sessionId] : []); }
+      catch (error) { if (result.video) result.video.collectionFlags = ["detail_session_cleanup_failed"]; }
+    }
+  }
+
+  async collectComments(id, { maxPages = this.cfg.commentsMaxPages } = {}) {
+    const result = await this.#pages({ kind: "comments", id: CollectorClient.pureId(id) }, maxPages, "comments");
+    // Caller keeps the session alive until all reply threads have been read.
+    return { ...result, comments: result.items };
+  }
+
+  async collectReplies(sessionId, id, commentId, { maxPages = this.cfg.repliesMaxPagesPerComment } = {}) {
+    if (!sessionId) throw new CollectorError("session_expired", "回复采集缺少有效评论会话");
+    const result = await this.#pages({ kind: "replies", id: CollectorClient.pureId(id), commentId: String(commentId) }, maxPages, "replies", sessionId);
+    return { ...result, replies: result.items };
+  }
+}

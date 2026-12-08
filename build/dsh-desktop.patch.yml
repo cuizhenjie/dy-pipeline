@@ -22,11 +22,9 @@
 - id: ui-settings-account
   disabled: true
 
-# 3COOL ships MiniMax CN as the default model once MINIMAX_CN_API_KEY is present.
-- id: agent-default-model
-  config:
-    provider: minimax-cn
-    model: MiniMax-M3
+# General settings no longer offers official Session Log upload.
+- id: ui-settings-session-log
+  disabled: true
 
 # Desktop keeps the existing web Profile; upstream only enables this for a
 # Profile named desktop. Enable the shipped browser in the Desktop overlay.
@@ -54,6 +52,10 @@
     # One shared image tool for conversations and Office workflows.
     - id: dsh-image-generation
       name: dsh-image-generation
+
+    # Built-in Douyin medical aesthetics collection & AI assistant workbench.
+    - id: dsh-douyin-pipeline
+      name: dsh-douyin-pipeline
 
     # DSH PPT owns one direct PPTD workflow and one standard Composer client.
     # The package contains no Tencent editor runtime or SlideP route.

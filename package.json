@@ -25,7 +25,7 @@
   "scripts": {
     "postinstall": "patch-package && node scripts/install-brand-assets.mjs && node scripts/write-3cool-runtime-seed.mjs && install-electron --no",
     "dev": "npm run office:prepare && npm run ppt:build && electron-vite dev",
-    "build": "npm run office:prepare && npm run ppt:build && electron-vite build",
+    "build": "npm run office:prepare && npm run ppt:build && npm run backend:prepare && electron-vite build",
     "icons:generate": "node scripts/generate-app-icons.mjs",
     "loader:generate": "node scripts/generate-loader-gifs.mjs",
     "preview": "electron-vite preview",
@@ -43,6 +43,7 @@
     "package:win": "node scripts/verify-target.mjs win32 x64 && npm run build && node scripts/electron-builder-windows.mjs --win --x64 --publish never",
     "package:win:3cool": "node scripts/verify-target.mjs win32 x64 && npm run build && node scripts/write-3cool-runtime-seed.mjs && node scripts/electron-builder-windows.mjs --win --x64 --publish never --config electron-builder.3cool.cjs",
     "ppt:build": "node scripts/prepare-ppt-runtime.mjs",
+    "backend:prepare": "node scripts/prepare-backend.mjs",
     "pretest": "npm run office:prepare && npm run ppt:build",
     "pretest:watch": "npm run office:prepare && npm run ppt:build",
     "office:prepare": "node scripts/office-runtime/prepare.mjs && node scripts/office-runtime/prepare-templates.mjs"
@@ -284,6 +285,7 @@
     "dsh-desktop-onboarding": "file:packages/dsh-desktop-onboarding",
     "dsh-desktop-preset-transfer": "file:packages/dsh-desktop-preset-transfer",
     "dsh-desktop-workbenches": "file:packages/dsh-desktop-workbenches",
+    "dsh-douyin-pipeline": "file:packages/dsh-douyin-pipeline",
     "dsh-image-generation": "file:packages/dsh-image-generation",
     "dsh-ppt": "file:packages/ppt-runtime/core",
     "dsh-ppt-composer": "file:packages/ppt-runtime/adapter",
@@ -396,6 +398,10 @@
     ],
     "extraResources": [
       {
+        "from": "build/backend",
+        "to": "backend"
+      },
+      {
         "from": "build/app-icon.png",
         "to": "icon.png"
       },
@@ -458,10 +464,6 @@
       {
         "from": "build/logo-3cool-dark.png",
         "to": "logo-3cool-dark.png"
-      },
-      {
-        "from": "build/3cool-runtime.env",
-        "to": "3cool-runtime.env"
       },
       {
         "from": "build/dsh-loader.gif",

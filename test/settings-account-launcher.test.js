@@ -15,6 +15,7 @@ describe('Desktop account UI composition', () => {
         .toBe('@deepseek-ai/dsh-client-ui-settings-account')
       const entries = composeEntries([web, desktop])
       expect(entries.find((entry) => entry.id === 'ui-settings-account')?.disabled).toBe(true)
+      expect(entries.find((entry) => entry.id === 'ui-settings-session-log')?.disabled).toBe(true)
       for (const name of ['@deepseek-ai/dsh-client-ui-settings-general', '@deepseek-ai/dsh-client-ui-settings-models']) {
         expect(entries.filter((entry) => entry.name === name && !entry.disabled)).toHaveLength(1)
       }

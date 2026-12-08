@@ -1,0 +1,53 @@
+{
+  "name": "dsh-douyin-pipeline",
+  "version": "0.5.0",
+  "description": "本机抖音采集与内容复盘工作台：关键词发现、内部矩阵、原始作品评论、固定快照与离线互动报告。",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "lib",
+    "dashboard",
+    "skills",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "licenses",
+    "!**/.mimosa",
+    "!**/.omc",
+    "!**/.v2c",
+    "!**/.video_agent"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "verify": "node scripts/verify-tools.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-modules",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "douyin",
+    "data-collection",
+    "content-review"
+  ],
+  "license": "SEE LICENSE IN LICENSE"
+}

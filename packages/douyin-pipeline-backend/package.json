@@ -1,0 +1,30 @@
+{
+  "name": "douyin-pipeline",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "抖音采集与内容复盘：Excel/飞书导入、作品博主评论列表、按ID回传与固定快照",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "test": "node --test test/*.test.mjs ../dsh-douyin-pipeline/test/*.test.mjs"
+  },
+  "files": [
+    "src",
+    "config.example.json",
+    "README.md",
+    "docs",
+    "licenses",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dependencies": {
+    "exceljs": "4.4.0"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "11.1.1"
+    }
+  }
+}

@@ -106,7 +106,7 @@ export function windowsMenuTemplate(
     },
     { type: 'separator' },
     command('check-for-updates', '检查更新…', 'Check for Updates…', 'Ctrl+U'),
-    command('about', '关于 3COOL', 'About 3COOL'),
+    command('about', '关于 herness', 'About herness'),
     { type: 'separator' },
     command('quit', '退出', 'Exit')
   ]

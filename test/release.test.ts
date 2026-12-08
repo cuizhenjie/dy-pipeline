@@ -258,7 +258,8 @@ describe('GitHub release contract', () => {
       from: 'build/mark-3cool.png',
       to: 'mark-3cool.png'
     })
-    expect(packageJson.build.extraResources).toContainEqual({
+    // Runtime secrets never ship: the seed env stays on the build machine only.
+    expect(packageJson.build.extraResources).not.toContainEqual({
       from: 'build/3cool-runtime.env',
       to: '3cool-runtime.env'
     })

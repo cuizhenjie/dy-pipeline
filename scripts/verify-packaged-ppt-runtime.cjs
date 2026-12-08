@@ -104,9 +104,14 @@ module.exports = async function verifyPackagedPptRuntime(context) {
   if (!appRoot) throw new Error('Cannot locate the packaged application runtime')
   // The packaged Electron executable is the only Node runtime the app ships;
   // macOS runs Node work through its Helper, as the Desktop does.
-  const executable = process.platform === 'win32'
-    ? path.join(context.appOutDir, product + '.exe')
-    : path.join(macContents, 'Frameworks', product + ' Helper.app', 'Contents', 'MacOS', product + ' Helper')
+  // 交叉编译（如在 macOS 上出 Windows 包）时目标 exe 无法在本机运行：改用构建机的
+  // Electron 跑同一份 --verify-runtime——payload 校验是跨平台 JS。
+  const cross = context.electronPlatformName !== process.platform
+  const executable = cross
+    ? require('electron')
+    : process.platform === 'win32'
+      ? path.join(context.appOutDir, product + '.exe')
+      : path.join(macContents, 'Frameworks', product + ' Helper.app', 'Contents', 'MacOS', product + ' Helper')
   if (!require('node:fs').existsSync(executable)) throw new Error('Cannot locate the packaged Electron executable')
   await execFileAsync(executable, [__filename, '--verify-runtime', appRoot], {
     cwd: path.dirname(appRoot),

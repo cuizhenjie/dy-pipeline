@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Douyin Pipeline Logo</title>
+  <!-- Geometric D letterform in teal -->
+  <path d="M 28 18 L 28 110 L 56 110 A 40 40 0 0 0 96 70 L 96 58 A 40 40 0 0 0 56 18 Z" fill="#119A9B"/>
+  <!-- Blue pipeline channel (negative space) -->
+  <path d="M 42 34 L 42 94 L 56 94 A 24 24 0 0 0 80 70 L 80 62 A 24 24 0 0 0 56 34 Z" fill="#365EDC"/>
+  <!-- Data flow dots -->
+  <circle cx="56" cy="50" r="4" fill="#FFFFFF"/>
+  <circle cx="56" cy="70" r="4" fill="#FFFFFF"/>
+</svg>

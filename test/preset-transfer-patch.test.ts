@@ -583,8 +583,7 @@ describe('agent preset package transfer', () => {
     expect(patch).toContain('setImportId(event.target.value)')
     expect(patch).toContain('.dshpreset')
     expect(patch).toContain('copy.restart')
-    expect(patch).toContain('https://www.dshdesktop.com/preset/')
-    expect(patch).toContain('"_blank", "noopener,noreferrer"')
+    expect(patch).not.toContain('https://www.dshdesktop.com/preset/')
     expect(patch).toContain('"aria-label": `${copy.export}: ${display.name}`')
   })
 
@@ -606,7 +605,7 @@ describe('agent preset package transfer', () => {
     expect(patch).toContain('type: "search", value: search')
     expect(patch).toContain('isBuiltInPreset(row) === builtIn')
     expect(patch).toContain('presetDisplayText(row, t).name')
-    expect(patch).toContain('Awesome preset')
+    expect(patch).not.toContain('https://www.dshdesktop.com/preset/')
   })
 
   it('keeps the loopback API discoverable by an explicitly requested online Skill', async () => {

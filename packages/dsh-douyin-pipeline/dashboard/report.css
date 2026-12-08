@@ -1,0 +1,187 @@
+/* ============================================================
+   交互内容复盘视图
+   本文件会被内联进「离线导出」的单文件 HTML，因此：
+   - 引用工作台令牌时一律带离线回退值（离线文件不加载 styles.css）；
+   - 不引用任何外部字体、图片或脚本，离线时使用系统字体渲染。
+   ============================================================ */
+
+.review-shell {
+  --rv-bg: var(--surface-page, #ffffff);
+  --rv-panel: var(--surface-sunken, #f6f6f6);
+  --rv-text: var(--text-primary, #272727);
+  /* --text-body 是字号令牌（16px），正文颜色角色是 --text-regular。 */
+  --rv-body: var(--text-regular, #5d5d5d);
+  --rv-muted: var(--text-secondary, #4f4f4f);
+  --rv-faint: var(--text-muted, #6f6f6f);
+  --rv-accent: var(--accent, #7451f2);
+  --rv-line: var(--border, #e0e0e0);
+  --rv-radius: var(--radius-md, 4px);
+  --rv-serif: var(--font-lustria, 'Iowan Old Style', 'Palatino Linotype', 'Songti SC', 'Noto Serif SC', Georgia, serif);
+  --rv-mono: var(--font-martian-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+
+  display: grid;
+  grid-template: auto auto minmax(0, 1fr) auto / 1fr;
+  height: 100%;
+  min-height: 420px;
+  overflow: hidden;
+  border: 1px solid var(--rv-line);
+  border-radius: var(--rv-radius);
+  background: var(--rv-bg);
+  color: var(--rv-body);
+  font-family: var(--font-dm-sans, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.review-shell * { box-sizing: border-box; }
+.review-shell p, .review-shell h2, .review-shell dl, .review-shell dd, .review-shell ul { margin: 0; }
+.review-shell :focus-visible { outline: 2px solid var(--rv-accent); outline-offset: 2px; }
+
+/* 头部 */
+.review-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 16px 24px; border-bottom: 1px solid var(--rv-line); }
+.review-header strong { display: block; margin-top: 4px; font-family: var(--rv-serif); font-size: 20px; font-weight: 400; line-height: 1.2; letter-spacing: -0.01em; color: var(--rv-text); overflow-wrap: anywhere; }
+.review-eyebrow, .review-kicker {
+  font-family: var(--rv-mono); font-size: 12px; font-weight: 500; line-height: 1.3; letter-spacing: 0.22px; text-transform: uppercase; color: var(--rv-faint);
+}
+
+/* 章节导航与按钮：与工作台的描边按钮同一套语言 */
+.review-shell button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 32px; padding: 8px 16px; border: 1px solid var(--rv-body); border-radius: var(--rv-radius);
+  background: transparent; color: var(--rv-text); cursor: pointer;
+  font: 500 13px/1.2 var(--font-dm-sans, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif); letter-spacing: 0.24px;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.review-shell button:hover:not(:disabled) { border-color: var(--rv-text); background: var(--rv-panel); }
+.review-shell button:disabled { border-color: var(--rv-line); color: var(--rv-faint); cursor: default; }
+.review-nav { display: flex; gap: 4px; overflow-x: auto; padding: 8px 24px; border-bottom: 1px solid var(--rv-line); flex-shrink: 0; }
+.review-nav button { min-height: 32px; padding: 0 12px; border-color: transparent; white-space: nowrap; color: var(--rv-muted); }
+.review-nav button:hover { border-color: transparent; }
+.review-nav button span { margin-right: 8px; font-family: var(--rv-mono); font-size: 12px; color: var(--rv-faint); }
+.review-nav button[aria-current] { background: var(--rv-panel); color: var(--rv-text); font-weight: 600; }
+
+/* 正文滚动区 */
+.review-scroll { position: relative; overflow: auto; scroll-snap-type: y proximity; scrollbar-color: var(--rv-line) transparent; }
+.review-chapter {
+  display: flex; flex-direction: column; justify-content: center; position: relative;
+  min-height: 100%; padding: clamp(24px, 5vw, 72px) clamp(24px, 5vw, 80px);
+  scroll-snap-align: start; outline: none;
+}
+.review-chapter + .review-chapter { border-top: 1px solid var(--rv-line); }
+.review-chapter h2 {
+  max-width: 950px; margin: 16px 0 8px;
+  font-family: var(--rv-serif); font-size: clamp(26px, 3.4vw, 40px); font-weight: 400; line-height: 1.2; letter-spacing: -0.02em; color: var(--rv-text);
+}
+.review-lead { max-width: 640px; margin-bottom: 8px; font-size: 16px; color: var(--rv-muted); }
+
+/* 指标 */
+.review-summary, .review-grid, .review-quality { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; margin: 24px 0; }
+.review-summary { max-width: 640px; }
+.review-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.review-quality { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.review-figure { min-width: 0; padding: 24px 0 16px; border-top: 1px solid var(--rv-line); }
+.review-figure strong {
+  display: block; min-height: 1.15em;
+  font-family: var(--rv-serif); font-size: clamp(32px, 4.2vw, 56px); font-weight: 400; line-height: 1.1; letter-spacing: -0.02em;
+  color: var(--rv-text); font-variant-numeric: tabular-nums lining-nums; overflow-wrap: anywhere;
+}
+.review-quality .review-figure strong { font-size: 32px; }
+.review-figure > span { display: block; margin-top: 8px; font-size: 14px; color: var(--rv-body); }
+.review-figure small { display: block; margin-top: 4px; font-size: 12px; line-height: 1.5; color: var(--rv-faint); }
+
+/* 口径说明：浅灰底 + 细线，不用彩色侧边条 */
+.review-scope {
+  max-width: 880px; margin: 16px 0 24px; padding: 16px 24px;
+  background: var(--rv-panel); border: 1px solid var(--rv-line); border-radius: var(--rv-radius);
+  font-size: 14px; line-height: 1.6; color: var(--rv-muted);
+}
+.review-footnote { margin: 8px 0; font-size: 12px; line-height: 1.6; color: var(--rv-faint); }
+.review-meta { display: flex; flex-wrap: wrap; gap: 16px 48px; margin: 24px 0 8px; }
+.review-meta dt { font-family: var(--rv-mono); font-size: 12px; letter-spacing: 0.22px; text-transform: uppercase; color: var(--rv-faint); }
+.review-meta dd { margin-top: 4px; font-size: 14px; color: var(--rv-text); overflow-wrap: anywhere; }
+
+/* 关键词条形图：墨色填充，不占用强调色 */
+.review-bars { max-width: 880px; margin: 8px 0; }
+.review-bar { margin: 16px 0; }
+.review-bar > div { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; margin-bottom: 8px; }
+.review-bar strong { flex: none; font-family: var(--rv-mono); font-size: 12px; font-weight: 500; color: var(--rv-muted); font-variant-numeric: tabular-nums; }
+.review-bar progress { display: block; width: 100%; height: 6px; border: 0; border-radius: var(--rv-radius); background: var(--rv-line); color: var(--rv-text); accent-color: var(--rv-text); }
+.review-bar progress::-webkit-progress-bar { background: var(--rv-line); border-radius: var(--rv-radius); }
+.review-bar progress::-webkit-progress-value { background: var(--rv-text); border-radius: var(--rv-radius); }
+
+/* 数据质量 */
+.review-flags { max-width: 880px; list-style: none; padding: 0; }
+.review-flags li { display: flex; justify-content: space-between; gap: 24px; padding: 12px 0; border-bottom: 1px solid var(--rv-line); overflow-wrap: anywhere; }
+.review-flags code { padding: 0 var(--spacing-8, 8px); border-radius: var(--rv-radius); background: var(--rv-panel); font-family: var(--rv-mono); font-size: 12px; color: var(--rv-faint); }
+.review-flags small { display: block; margin-top: 4px; font-size: 12px; }
+.review-flags span { flex: none; font-family: var(--rv-mono); font-size: 12px; color: var(--rv-muted); font-variant-numeric: tabular-nums; }
+.review-limitations { padding-left: var(--spacing-24, 24px); font-size: 14px; color: var(--rv-muted); }
+.review-limitations li { margin: 4px 0; }
+.review-empty { padding: 24px 0; color: var(--rv-muted); }
+
+/* 作品索引 */
+.review-worklist article { display: grid; grid-template-columns: 32px minmax(0, 1fr) 120px; gap: 24px; padding: 24px 0; border-bottom: 1px solid var(--rv-line); }
+.review-rank { font-family: var(--rv-mono); font-size: 12px; line-height: 1.6; color: var(--rv-faint); font-variant-numeric: tabular-nums; }
+.review-worklist strong { display: block; font-size: 14px; font-weight: 600; color: var(--rv-text); }
+.review-worklist p { margin: 4px 0; font-size: 14px; color: var(--rv-muted); overflow-wrap: anywhere; }
+.review-worklist small { display: block; font-size: 12px; color: var(--rv-faint); }
+.review-workmetric { text-align: right; }
+.review-workmetric strong { font-family: var(--rv-serif); font-size: 24px; font-weight: 400; line-height: 1.2; font-variant-numeric: tabular-nums lining-nums; }
+.review-workmetric a { display: block; margin-top: 8px; font-size: 12px; color: var(--rv-accent); text-decoration: none; }
+.review-workmetric a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* 快照标识与完整索引 */
+.review-shell details { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--rv-line); }
+.review-shell summary { cursor: pointer; font-size: 14px; color: var(--rv-accent); }
+.review-id { margin-top: 12px; font-family: var(--rv-mono); font-size: 12px; color: var(--rv-faint); overflow-wrap: anywhere; }
+.review-table-wrap { overflow-x: auto; margin-top: 12px; }
+.review-table-wrap table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+.review-table-wrap th, .review-table-wrap td { padding: 8px 16px; border-bottom: 1px solid var(--rv-line); vertical-align: top; min-width: 100px; }
+.review-table-wrap th { background: transparent; font-family: var(--rv-mono); font-size: 12px; font-weight: 500; letter-spacing: 0.22px; text-transform: uppercase; color: var(--rv-faint); white-space: nowrap; }
+.review-table-wrap td { color: var(--rv-body); }
+.review-table-wrap td:nth-child(3) { min-width: 240px; }
+
+/* 底部 */
+.review-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-top: 1px solid var(--rv-line); font-family: var(--rv-mono); font-size: 12px; color: var(--rv-faint); }
+.review-footer > div { display: flex; gap: 4px; }
+.review-footer button { min-height: 32px; padding: 4px 12px; }
+.review-footer [data-review-position] { color: var(--rv-text); font-variant-numeric: tabular-nums; }
+.review-footer > span:nth-child(2) { display: none; }
+
+/* 离线导出的单文件页面 */
+.report-export { margin: 0; background: #f6f6f6; }
+.report-export #report { height: 100dvh; }
+.report-export .review-shell { height: 100dvh; border: 0; border-radius: 0; }
+.report-export .review-chapter { padding-inline: max(32px, calc((100vw - 1100px) / 2)); }
+.report-export .review-footer > span:nth-child(2) { display: inline; }
+
+@media (max-width: 600px) {
+  .review-header { padding: 12px 16px; align-items: flex-start; }
+  .review-header strong { font-size: 15px; max-width: 210px; }
+  .review-header button { padding: var(--spacing-8, 8px) var(--spacing-12, 12px); font-size: 12px; white-space: nowrap; }
+  .review-nav { padding: 8px 16px; }
+  .review-nav button { padding: 0 8px; font-size: 12px; }
+  .review-nav button span { display: none; }
+  .review-chapter { padding: 24px 16px; }
+  .review-three { grid-template-columns: minmax(0, 1fr); }
+  .review-quality .review-figure strong { font-size: 28px; }
+  .review-worklist article { grid-template-columns: 20px minmax(0, 1fr) 80px; gap: 8px; }
+  .review-footer { padding-inline: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-scroll { scroll-behavior: auto !important; scroll-snap-type: none; }
+  .review-shell * { animation: none !important; transition: none !important; }
+}
+
+@media print {
+  .review-shell { display: block; height: auto; border: 0; color: #272727; background: #ffffff; font-size: 11pt; --rv-body: #5d5d5d; --rv-muted: #4f4f4f; --rv-faint: #5d5d5d; --rv-accent: #272727; --rv-panel: #f6f6f6; --rv-line: #d6d6d6; }
+  .review-nav, .review-footer, .review-header button { display: none; }
+  .review-scroll { overflow: visible; }
+  .review-chapter { min-height: auto; padding: 32px; break-before: page; }
+  .review-chapter:first-child { break-before: auto; }
+  .review-chapter h2 { font-size: 28px; }
+  .review-figure strong { font-size: 40px; }
+  .report-export #report, .report-export .review-shell { height: auto; }
+  .review-worklist article { break-inside: avoid; }
+  .review-shell details { display: none; }
+}
