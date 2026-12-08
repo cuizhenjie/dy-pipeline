@@ -1,9 +1,10 @@
-import { readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-// 纯函数：对 src/**/*.mjs 计算“相对路径:大小:mtimeMs”清单的 sha256，
-// 作为进程的代码指纹。PIPELINE_SUPERVISED=1 时周期性比对以触发自动重启。
+// 代码指纹：相对路径、大小、mtime，再加上文件内容。
+// 只看大小和 mtime 时，同长度改写如果落在同一个时间戳上不会变（部分文件系统
+// 对连续写入不推进 mtime），PIPELINE_SUPERVISED 就不会重启去加载新代码。
 export function computeBuildId(projectRoot) {
   const srcDir = path.join(projectRoot, "src");
   const files = [];
@@ -20,9 +21,17 @@ export function computeBuildId(projectRoot) {
   files.sort();
   const hash = createHash("sha256");
   for (const rel of files) {
-    let size = 0; let mtimeMs = 0;
-    try { const st = statSync(path.join(srcDir, rel)); size = st.size; mtimeMs = st.mtimeMs; } catch { /* 文件被并发删除时按空文件计 */ }
+    const full = path.join(srcDir, rel);
+    let size = 0; let mtimeMs = 0; let bytes = Buffer.alloc(0);
+    try {
+      const st = statSync(full);
+      size = st.size;
+      mtimeMs = st.mtimeMs;
+      bytes = readFileSync(full);
+    } catch { /* 文件被并发删除时按空文件计 */ }
     hash.update(`${rel}:${size}:${mtimeMs}\n`);
+    hash.update(bytes);
+    hash.update("\n");
   }
   return hash.digest("hex");
 }

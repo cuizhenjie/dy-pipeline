@@ -55,10 +55,20 @@ if (!existsSync(join(outPipeline, 'src', 'main.mjs')) || !existsSync(join(outPip
   process.exit(1)
 }
 
+// 安装包会带上 manifest.json。只记来源种类，不写构建机绝对路径。
+function packagedSourceLabel(dir) {
+  const resolved = resolve(dir)
+  if (resolved === resolve(repoRoot, 'packages', 'douyin-pipeline-backend')) return 'packages/douyin-pipeline-backend'
+  if (resolved === resolve(repoRoot, '..', 'douyin-pipeline')) return 'sibling:douyin-pipeline'
+  if (process.env.DSH_BACKEND_SOURCE && resolve(process.env.DSH_BACKEND_SOURCE) === resolved) return 'DSH_BACKEND_SOURCE'
+  return 'external'
+}
+
 const pkg = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'))
+const sourceLabel = packagedSourceLabel(source)
 writeFileSync(
   join(outRoot, 'manifest.json'),
-  JSON.stringify({ source, name: pkg.name, version: pkg.version, builtAt: new Date().toISOString() }, null, 2)
+  JSON.stringify({ source: sourceLabel, name: pkg.name, version: pkg.version, builtAt: new Date().toISOString() }, null, 2)
 )
 
-console.log(`[backend] 已准备 ${outRoot}（${pkg.name}@${pkg.version}，来源：${source}）`)
+console.log(`[backend] 已准备 ${outRoot}（${pkg.name}@${pkg.version}，来源：${sourceLabel}）`)

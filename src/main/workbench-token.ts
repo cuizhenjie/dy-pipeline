@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { ipcMain } from 'electron'
+import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 
 let writeToken: string | null = null
 
@@ -13,6 +13,9 @@ export function workbenchWriteToken(): string {
   return writeToken
 }
 
-export function registerWorkbenchWriteTokenIpc(): void {
-  ipcMain.handle('workbench:write-token', () => workbenchWriteToken())
+export function registerWorkbenchWriteTokenIpc(assertSender?: (event: IpcMainInvokeEvent) => void): void {
+  ipcMain.handle('workbench:write-token', (event) => {
+    assertSender?.(event)
+    return workbenchWriteToken()
+  })
 }

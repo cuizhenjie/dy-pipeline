@@ -1,4 +1,4 @@
-import { app, ipcMain } from 'electron'
+import { app, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { type ChildProcess } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,10 +7,14 @@ import {
   choosePipelinePort,
   effectivePipelinePort,
   isRemoteUpToDate,
+  nextPipelinePort,
   normalizePort,
   parseProcessesFile,
+  pipelineChildEnvironment,
   pipelineCommandMatchesEntry,
   pipelinePidAlive,
+  PIPELINE_DEFAULT_PORT,
+  PIPELINE_HEALTH_PROBE_TIMEOUT_MS,
   PIPELINE_PORT_FALLBACK_SPAN,
   resolveDdrEnv,
   spawnPipelineProcess,
@@ -18,6 +22,18 @@ import {
   type ProcessesFile,
   type RemoteVersionProbe
 } from './backend-service-helpers'
+
+// 页面只能经主窗口主 frame 调用这些 IPC。单测不安装守卫，避免用假 event 走设置持久化。
+type BackendIpcGuard = (event: IpcMainInvokeEvent) => void
+let backendIpcGuard: BackendIpcGuard = () => {}
+
+export function setBackendIpcGuard(guard: BackendIpcGuard): void {
+  backendIpcGuard = guard
+}
+
+function guardBackendIpc(event: IpcMainInvokeEvent): void {
+  backendIpcGuard(event)
+}
 
 export interface BackendStatus {
   enabled: boolean
@@ -40,7 +56,7 @@ interface BackendSettings {
 
 const DEFAULTS: BackendSettings = {
   enabled: true,
-  pipelinePort: 4770,
+  pipelinePort: PIPELINE_DEFAULT_PORT,
   collectorUrl: 'http://127.0.0.1:4765',
   dataDir: '',
   redfoxApiKey: '',
@@ -65,6 +81,8 @@ class BackendService {
   private adoptedPid?: number
   // 本次会话实际生效的端口（接管或回退选定）；未解析时回落 settings.pipelinePort。
   private activePort?: number
+  // 已经交给 Harness 的端口。stop() 不清它：顶栏再次启动必须绑回同一端口。
+  private publishedPort?: number
   // 端口决定（本次拉起实际使用的端口）：start() 建、选定时结算；resolvePort 等它，
   // 避免与并行拉起各自探测选出不同端口（build 8 实测宿主 4772 / 管道 4771 分叉）。
   private portDecision?: Promise<number | undefined>
@@ -107,8 +125,9 @@ class BackendService {
   }
 
   // 实际生效端口：接管/回退选定后可能不同于首选端口；健康检查、config.json 与 status 都用它。
+  // 停止后 activePort 清空，但仍报告已交给 Harness 的端口，避免状态栏回到 4770。
   private get pipelinePort(): number {
-    return effectivePipelinePort(this.settings.pipelinePort, this.activePort)
+    return effectivePipelinePort(this.settings.pipelinePort, this.activePort ?? this.publishedPort)
   }
 
   // 内置管道版本（版本握手的基准）；读不到按 0.0.0，比较时放行远端。
@@ -123,11 +142,27 @@ class BackendService {
   installIpc(): void {
     if (this.ipcInstalled) return
     this.ipcInstalled = true
-    ipcMain.handle('backend:status', () => this.status())
-    ipcMain.handle('backend:start', () => this.setEnabled(true))
-    ipcMain.handle('backend:stop', () => this.setEnabled(false))
-    ipcMain.handle('backend:set-enabled', (_event, enabled: unknown) => this.setEnabled(enabled === true))
-    ipcMain.handle('backend:configure', (_event, patch: unknown) => this.configure(patch))
+    ipcMain.handle('backend:status', (event) => {
+      guardBackendIpc(event)
+      return this.status()
+    })
+    ipcMain.handle('backend:start', (event) => {
+      guardBackendIpc(event)
+      return this.setEnabled(true)
+    })
+    ipcMain.handle('backend:stop', (event) => {
+      guardBackendIpc(event)
+      return this.setEnabled(false)
+    })
+    ipcMain.handle('backend:set-enabled', (event, enabled: unknown) => {
+      guardBackendIpc(event)
+      return this.setEnabled(enabled === true)
+    })
+    // 不挂到 preload。工作台 iframe 能读到父窗口的 dshDesktop，configure 会收下可执行路径和 API key。
+    ipcMain.handle('backend:configure', (event, patch: unknown) => {
+      guardBackendIpc(event)
+      return this.configure(patch)
+    })
   }
 
   // 供宿主在构建插件环境（PIPELINE_BASE_URL）前解析端口：只探测，不拉起、不终止任何进程。
@@ -135,6 +170,7 @@ class BackendService {
   async resolvePort(): Promise<number | undefined> {
     this.settings = this.loadSettings()
     if (!this.settings.enabled) return undefined
+    if (this.publishedPort !== undefined) return this.publishedPort
     if (this.activePort !== undefined) return this.activePort
     // start() 正在并行拉起：等它选定端口，而不是自己再做一次时点探测——两次并发探测
     // 可能选出不同端口，宿主就会指向一个永远不会有管道的端口（build 8 实测宿主 4772 /
@@ -145,7 +181,15 @@ class BackendService {
 
   // 本次会话实际生效的端口（接管/回退选定后可能不同于配置端口）；尚未解析时为 undefined。
   activePipelinePort(): number | undefined {
-    return this.activePort
+    return this.activePort ?? this.publishedPort
+  }
+
+  // Harness 已经决定使用这个端口（通常是探测超时后的插件默认 4770）。
+  // 之后不能再改口，否则页面和管道会各说各的端口。
+  lockHarnessPort(port: number): void {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return
+    if (this.publishedPort !== undefined) return
+    this.publishPort(port)
   }
 
   async start(): Promise<BackendStatus> {
@@ -180,6 +224,7 @@ class BackendService {
     const pid = this.livePipelinePid()
     this.pipelineChild = undefined
     this.adoptedPid = undefined
+    // publishedPort 留下：PIPELINE_BASE_URL 在启动时定死，再次启动必须绑回同一端口。
     this.activePort = undefined
     this.settlePortDecision(undefined)
     if (pid !== undefined) await terminatePipelineProcess(pid)
@@ -311,7 +356,7 @@ class BackendService {
   // 默认探测实际生效端口；接管时按候选端口显式传入。
   private async probePipeline(port: number = this.pipelinePort): Promise<RemoteVersionProbe> {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) })
+      const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(PIPELINE_HEALTH_PROBE_TIMEOUT_MS) })
       if (!response.ok) return { ok: false }
       const body = (await response.json().catch(() => undefined)) as
         { ok?: unknown; pipelineVersion?: unknown; apiVersion?: unknown } | undefined
@@ -366,21 +411,22 @@ class BackendService {
         const verdict = isRemoteUpToDate(probe, this.bundledVersion)
         if (probe.ok && verdict.upToDate) {
           this.adoptedPid = pid
-          this.activePort = port
-          if (this.settings.chosenPort !== port) {
-            this.settings.chosenPort = port
-            this.saveSettings()
-          }
+          this.publishPort(port)
           // 保持 config.json 与接管实例的实际端口一致（prepare 阶段写入的是首选端口）。
           this.ensureConfig(port)
           this.applyProbe(probe)
-          this.settlePortDecision(port)
           console.log('[backend] 已接管既有管道进程 pid', pid, '端口', port)
           return
         }
       }
       console.warn('[backend] 既有管道进程 pid', pid, '版本过旧或不健康，终止后重新拉起')
+      // 终止宽限最长约 10 秒。端口必须先公布，Harness 的等待才不会在杀掉旧进程期间超时并回落 4770。
+      const chosen = await this.resolveSpawnPort()
       await terminatePipelineProcess(pid)
+      this.removeProcessesFile()
+      if (chosen === undefined) return
+      await this.spawnPipeline()
+      return
     }
     this.removeProcessesFile()
     await this.spawnPipeline()
@@ -415,27 +461,51 @@ class BackendService {
     this.resolvePortDecision = undefined
   }
 
+  // 记下 Harness 将要使用的端口并结算等待。一旦公布就不再改口。
+  private publishPort(port: number): void {
+    if (this.publishedPort !== undefined && this.publishedPort !== port) {
+      this.activePort = this.publishedPort
+      this.settlePortDecision(this.publishedPort)
+      return
+    }
+    const first = this.publishedPort === undefined
+    this.publishedPort = port
+    this.activePort = port
+    this.settlePortDecision(port)
+    if (first && this.settings.chosenPort !== port) {
+      this.settings.chosenPort = port
+      this.saveSettings()
+    }
+  }
+
+  // 首次从首选端口扫描；一旦公布，后续拉起只重试这个端口。
+  private async resolveSpawnPort(): Promise<number | undefined> {
+    const chosen = await nextPipelinePort(this.publishedPort, this.settings.pipelinePort)
+    if (chosen === undefined) {
+      this.lastError = this.publishedPort !== undefined
+        ? `管道端口 ${this.publishedPort} 已被占用，本次会话不会改指其他端口`
+        : `端口 ${this.settings.pipelinePort}-${this.settings.pipelinePort + PIPELINE_PORT_FALLBACK_SPAN} 均被占用，无法启动管道`
+      console.warn('[backend]', this.lastError)
+      if (this.publishedPort === undefined) this.settlePortDecision(undefined)
+      return undefined
+    }
+    this.publishPort(chosen)
+    return this.publishedPort
+  }
+
   private async spawnPipeline(): Promise<void> {
-    if (this.livePipelinePid() !== undefined) return
+    if (this.livePipelinePid() !== undefined) {
+      if (this.activePort !== undefined) this.settlePortDecision(this.activePort)
+      return
+    }
     const entry = join(this.runtimePipeline, 'src', 'main.mjs')
     if (!existsSync(entry)) {
       this.lastError = `pipeline 入口不存在：${entry}`
-      this.settlePortDecision(undefined)
+      if (this.publishedPort === undefined) this.settlePortDecision(undefined)
       return
     }
-    // 端口选择：首选端口空闲则直接用（上次回退后首选端口恢复空闲时即回到首选）；
-    // 被外部占用（如本机 launchd 服务）则依次探测 +1..+19 取第一个空闲端口。
-    const chosen = await choosePipelinePort(this.settings.pipelinePort)
-    if (chosen === undefined) {
-      this.lastError = `端口 ${this.settings.pipelinePort}-${this.settings.pipelinePort + PIPELINE_PORT_FALLBACK_SPAN} 均被占用，无法启动管道`
-      console.warn('[backend]', this.lastError)
-      this.settlePortDecision(undefined)
-      return
-    }
-    this.activePort = chosen
-    this.settlePortDecision(chosen)
-    this.settings.chosenPort = chosen
-    this.saveSettings()
+    const chosen = await this.resolveSpawnPort()
+    if (chosen === undefined) return
     // 管道进程启动时读取 config.server.port；回退端口必须先落盘再拉起。
     this.ensureConfig(chosen)
     // DDR 由管道托管：只经环境变量传配置，桌面端绝不直接 spawn 采集器。
@@ -452,8 +522,7 @@ class BackendService {
         command: backendNodeExecutable(process.execPath, app.isPackaged),
         args: [entry],
         cwd: this.runtimePipeline,
-        env: {
-          ...process.env,
+        env: pipelineChildEnvironment(process.env, {
           ELECTRON_RUN_AS_NODE: '1',
           PIPELINE_CONFIG: this.configPath,
           PIPELINE_DATA_DIR: this.dataDir,
@@ -463,7 +532,7 @@ class BackendService {
           PIPELINE_EXIT_ON_STDIN_EOF: '1',
           ...ddrEnv.env,
           ...(redfoxKey ? { REDFOX_API_KEY: redfoxKey } : {})
-        },
+        }),
         onStdout: (chunk) => console.log('[backend:pipeline]', chunk.trimEnd()),
         onStderr: (chunk) => console.warn('[backend:pipeline]', chunk.trimEnd()),
         onExit: (code, signal) => {
@@ -474,9 +543,8 @@ class BackendService {
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error)
       console.warn('[backend:pipeline]', this.lastError)
-      // 选定的端口尚未真正监听：不能留给 status/resolvePort 指向死端口（评审 J2）。
+      // 端口已经告诉 Harness。拉起失败后仍绑同一端口，轮询会重试，不能再改选一个。
       this.activePort = undefined
-      this.settlePortDecision(undefined)
       return
     }
     this.pipelineChild = child

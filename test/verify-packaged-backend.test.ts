@@ -8,7 +8,8 @@ const require = createRequire(import.meta.url)
 const asar = require('@electron/asar') as {
   createPackageWithOptions(src: string, dest: string, options: {}): Promise<void>
 }
-const { verifyPackagedBackendLayout, verifyNoRuntimeSecrets } = require('../scripts/verify-packaged-backend.cjs') as {
+const { asarStatPath, verifyPackagedBackendLayout, verifyNoRuntimeSecrets } = require('../scripts/verify-packaged-backend.cjs') as {
+  asarStatPath(relative: string, separator?: string): string
   verifyPackagedBackendLayout(resourcesDir: string, pluginSource: string): void
   verifyNoRuntimeSecrets(appRoot: string, keyName?: string): void
 }
@@ -65,6 +66,12 @@ async function packagedOutput(
 }
 
 describe('verifyPackagedBackend', () => {
+  it('looks up archive entries with the platform separator', () => {
+    const relative = 'node_modules/dsh-douyin-pipeline/package.json'
+    expect(asarStatPath(relative, '/')).toBe(relative)
+    expect(asarStatPath(relative, '\\')).toBe('node_modules\\dsh-douyin-pipeline\\package.json')
+  })
+
   it('accepts a backend and a plugin that ship whole', async () => {
     const { resources, source } = await packagedOutput(PLUGIN_FILES)
     expect(() => verifyPackagedBackendLayout(resources, source)).not.toThrow()

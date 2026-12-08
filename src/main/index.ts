@@ -37,7 +37,8 @@ import {
   type MessageBoxOptions
 } from 'electron'
 import { HarnessShell } from './harness-shell'
-import { backendService } from './backend-service'
+import { backendService, setBackendIpcGuard } from './backend-service'
+import { PIPELINE_DEFAULT_PORT, PIPELINE_PORT_DECISION_BUDGET_MS } from './backend-service-helpers'
 import { registerWorkbenchWriteTokenIpc, workbenchWriteToken } from './workbench-token'
 import { HARNESS_SHELL_URL, HARNESS_BOOT_DOCUMENT_CHANNEL, HARNESS_BOOT_CHANNEL, HARNESS_BOOT_FAILED_CHANNEL, isHarnessShellUrl, isHarnessBootPage } from '../shared/harness-boot'
 import {
@@ -4083,24 +4084,29 @@ if (isDaemonLaunch(process.env, process.platform)) {
     })
     registerDesktopScheme()
     // 写令牌先于任何窗口与插件宿主就绪：env 给插件宿主校验，IPC 给页面下发。
+    // 后端 IPC 与写令牌都只接受主窗口主 frame，工作台 iframe 不能自己调进来。
     workbenchWriteToken()
-    registerWorkbenchWriteTokenIpc()
+    setBackendIpcGuard(assertTrustedMainWindowEvent)
+    registerWorkbenchWriteTokenIpc(assertTrustedMainWindowEvent)
     app.whenReady().then(async () => {
       // 采集后端不依赖 Harness 启动完成，尽早并行拉起，避免被 boot 阻塞。
       void backendService.start().catch((error: unknown) => {
         console.warn('[backend] startup failed', error)
       })
       // 插件宿主（dsh-douyin-pipeline/lib/pipeline.js）读 process.env.PIPELINE_BASE_URL，
-      // 端口回退后必须用实际端口。等端口决定结算；接管旧实例的探测/终止链可能超过
-      // 毫秒级，这里 5 秒封顶：超时的极罕见场合宿主回落默认 4770，下次启动由已持久化
-      // 的 chosenPort 纠正。
+      // 端口回退后必须用实际端口。决定在终止旧进程之前公布，所以等待只覆盖健康探测
+      // 和端口扫描（PIPELINE_PORT_DECISION_BUDGET_MS），不包含最长约 10 秒的终止宽限。
+      // 超时仍不注入：插件回落 4770，而本会话后续拉起不会再改绑别的端口。
       try {
         const port = await Promise.race([
           backendService.resolvePort(),
-          new Promise((resolve) => { setTimeout(resolve, 5000) })
+          new Promise<undefined>((resolve) => { setTimeout(() => resolve(undefined), PIPELINE_PORT_DECISION_BUDGET_MS) })
         ])
         if (typeof port === 'number') process.env.PIPELINE_BASE_URL = `http://127.0.0.1:${port}`
-      } catch { /* 解析失败不注入，插件回落默认 4770 */ }
+        else backendService.lockHarnessPort(PIPELINE_DEFAULT_PORT)
+      } catch { /* 解析失败不注入，插件回落默认端口；锁定该端口，避免管道改绑到别处。 */
+        backendService.lockHarnessPort(PIPELINE_DEFAULT_PORT)
+      }
       return bootstrap()
     }).catch((error: unknown) => {
       desktopDiagnostics?.startupFailed(error)
