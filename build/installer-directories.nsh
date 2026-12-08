@@ -126,10 +126,23 @@ Function dshPromoteDirectories
     ${EndIf}
     StrCpy $dshOldMoved "1"
   ${Else}
-    RMDir $dshFinalDirectory
+    ; 目标目录可能只剩子目录/隐藏文件：非递归 RMDir 会失败并留下目录，
+    ; 随后的 Rename 就会报 Windows 错误码 80（文件已存在）。
+    RMDir /r "\\?\$dshFinalDirectory"
   ${EndIf}
   dsh_promote_retry:
   !insertmacro dshRenameWithRetry $dshNewDirectory $dshFinalDirectory
+  ${If} ${Errors}
+    ; 备份之后正式目录被重新创建（自动启动、残留进程等）时，错误码通常是 80/183。
+    ; 清理目标后重试一次，避免用户反复点“重试”仍卡在 80。
+    RMDir /r "\\?\$dshFinalDirectory"
+    Sleep 300
+    ClearErrors
+    Rename "$dshNewDirectory" "$dshFinalDirectory"
+    ${If} ${Errors}
+      System::Call 'kernel32::GetLastError() i .R2'
+    ${EndIf}
+  ${EndIf}
   ${If} ${Errors}
     !insertmacro dshRetryInstallError "Could not move the new version into place (Windows error: $R2).$\r$\n$\r$\nSource: $dshNewDirectory$\r$\nDestination: $dshFinalDirectory$\r$\n$\r$\nClose programs using these directories and check write permissions, then choose Retry. Cancel stops installation; any previous version is restored if possible." "无法将新版本移到正式安装目录（Windows 错误码：$R2）。$\r$\n$\r$\n源目录：$dshNewDirectory$\r$\n正式目录：$dshFinalDirectory$\r$\n$\r$\n请关闭占用目录的程序并检查写入权限，然后点击“重试”；“取消”将中止安装，并尝试恢复旧版本。" dsh_promote_retry
     Call dshRollbackDirectories

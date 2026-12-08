@@ -1,3 +1,10 @@
+; 覆盖安装前强制结束旧进程（含 Helper/Node 子进程）。
+; 若旧 3COOL.exe 仍占用安装目录，electron-builder 移动新版本时会报 Windows 错误码 80。
+!macro customInit
+  nsExec::Exec 'taskkill /IM "${APP_FILENAME}.exe" /F /T'
+  Pop $0
+!macroend
+
 !ifndef BUILD_UNINSTALLER
   !ifndef ONE_CLICK
     !include "LogicLib.nsh"

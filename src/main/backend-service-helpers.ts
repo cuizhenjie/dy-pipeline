@@ -287,9 +287,14 @@ export async function terminatePipelineProcess(pid: number, graceMs = PIPELINE_T
   const isWindows = process.platform === 'win32'
   try {
     if (isWindows) {
-      // pid 已通过整数校验再拼入参数
+      // pid 已通过整数校验再拼入参数。taskkill 返回不代表目标已退出，
+      // 必须轮询等待，否则更新/退出时子进程仍可能锁住安装目录。
       spawn('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' })
-      await sleep(500)
+      const deadline = Date.now() + graceMs
+      while (Date.now() < deadline) {
+        if (!pipelinePidAlive(pid)) return
+        await sleep(200)
+      }
       return
     }
     process.kill(-pid, 'SIGTERM')

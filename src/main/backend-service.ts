@@ -493,6 +493,17 @@ class BackendService {
     return this.publishedPort
   }
 
+  // Windows 必须用随包分发的独立 node.exe：复用 3COOL.exe 会锁住安装目录，
+  // 导致覆盖安装/自动更新报 Windows 错误码 80。macOS 仍用 Electron Helper。
+  private pipelineNodeExecutable(): string {
+    if (process.platform === 'win32') {
+      const runtime = join(this.runtimeRoot, 'runtime', 'node.exe')
+      if (existsSync(runtime)) return runtime
+      throw new Error(`未找到 Windows 独立 node.exe：${runtime}`)
+    }
+    return backendNodeExecutable(process.execPath, app.isPackaged)
+  }
+
   private async spawnPipeline(): Promise<void> {
     if (this.livePipelinePid() !== undefined) {
       if (this.activePort !== undefined) this.settlePortDecision(this.activePort)
@@ -519,11 +530,11 @@ class BackendService {
     let child: ChildProcess
     try {
       child = spawnPipelineProcess({
-        command: backendNodeExecutable(process.execPath, app.isPackaged),
+        command: this.pipelineNodeExecutable(),
         args: [entry],
         cwd: this.runtimePipeline,
         env: pipelineChildEnvironment(process.env, {
-          ELECTRON_RUN_AS_NODE: '1',
+          ...(process.platform === 'win32' ? {} : { ELECTRON_RUN_AS_NODE: '1' }),
           PIPELINE_CONFIG: this.configPath,
           PIPELINE_DATA_DIR: this.dataDir,
           PIPELINE_COLLECTOR_URL: this.settings.collectorUrl,
