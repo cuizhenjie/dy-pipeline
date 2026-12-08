@@ -445,10 +445,12 @@ class BackendService {
         }
       }
       console.warn('[backend] 既有管道进程 pid', pid, '版本过旧或不健康，终止后重新拉起')
-      // 终止宽限最长约 10 秒。端口必须先公布，Harness 的等待才不会在杀掉旧进程期间超时并回落 4770。
-      const chosen = await this.resolveSpawnPort()
+      // 先终止旧进程再选端口：旧实例占着首选端口时，先选会永久漂移到 4771；
+      // 终止后重新探测可以回到首选端口。Harness 超时只会回落到首选端口，
+      // 与这里的选择一致，不会出现宿主 4770 / 管道 4771 的分叉。
       await terminatePipelineProcess(pid)
       this.removeProcessesFile()
+      const chosen = await this.resolveSpawnPort()
       return chosen === undefined ? 'none' : 'spawn'
     }
     this.removeProcessesFile()

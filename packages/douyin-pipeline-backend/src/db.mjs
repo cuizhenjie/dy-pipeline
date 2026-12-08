@@ -1,11 +1,62 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { materialAvailable } from './materialLibrary.mjs';
+
+const CREDENTIAL_PREFIX = 'enc:v1:';
+const CREDENTIAL_ALGORITHM = 'aes-256-gcm';
+
+// 证照编号落库前加密：数据库备份、WAL 或误拷贝不会直接暴露证照明文。
+// 支持启动方通过 MED_CREDENTIALS_KEY 注入 32 字节密钥；未注入时（独立运行/测试）
+// 回退到数据目录下权限 0600 的本地密钥文件。
+function loadCredentialKey(dataDir) {
+  const injected = process.env.MED_CREDENTIALS_KEY;
+  if (injected) {
+    const key = Buffer.from(injected, 'base64');
+    if (key.length === 32) return key;
+    console.warn('[db] MED_CREDENTIALS_KEY 不是 32 字节 Base64，已回退到本地密钥文件');
+  }
+  const keyPath = path.join(dataDir, 'med-credentials.key');
+  try {
+    const existing = readFileSync(keyPath);
+    if (existing.length === 32) return existing;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const key = randomBytes(32);
+  try {
+    writeFileSync(keyPath, key, { mode: 0o600, flag: 'wx' });
+    return key;
+  } catch (error) {
+    if (error.code === 'EEXIST') return readFileSync(keyPath);
+    throw error;
+  }
+}
+
+function encryptCredential(value, key) {
+  const text = String(value ?? '');
+  if (!text || text.startsWith(CREDENTIAL_PREFIX)) return text;
+  const iv = randomBytes(12);
+  const cipher = createCipheriv(CREDENTIAL_ALGORITHM, key, iv);
+  const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+  return CREDENTIAL_PREFIX + [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64url')).join('.');
+}
+
+function decryptCredential(value, key) {
+  const text = String(value ?? '');
+  if (!text || !text.startsWith(CREDENTIAL_PREFIX)) return text;
+  const [iv, tag, encrypted] = text.slice(CREDENTIAL_PREFIX.length).split('.');
+  if (!iv || !tag || !encrypted) throw new Error('invalid_encrypted_credential');
+  const decipher = createDecipheriv(CREDENTIAL_ALGORITHM, key, Buffer.from(iv, 'base64url'));
+  decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+  return Buffer.concat([decipher.update(Buffer.from(encrypted, 'base64url')), decipher.final()]).toString('utf8');
+}
 
 // Additive migrations preserve the existing database; runtime data is never part of the package.
 export function openDb(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'pipeline.db'));
+  const credentialKey = loadCredentialKey(dataDir);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
   db.exec(`
     CREATE TABLE IF NOT EXISTS accounts (
@@ -121,6 +172,21 @@ export function openDb(dataDir) {
     UPDATE comments SET platform_cid=cid WHERE platform_cid IS NULL AND cid NOT LIKE 'local:%';
     UPDATE comments SET last_collected_at=first_collected_at WHERE last_collected_at IS NULL;
     UPDATE comments SET root_comment_id=parent_cid WHERE root_comment_id IS NULL AND parent_cid IS NOT NULL;`);
+
+  // 旧版本把证照编号明文写进 SQLite；首次打开时原地加密，保持接口返回值不变。
+  const legacyCredentials = db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate, updated_at FROM med_compliance_profile WHERE id=1').get();
+  if (legacyCredentials) {
+    const fields = ['institution_license', 'physician_qualification', 'ad_review_certificate'];
+    if (fields.some(field => legacyCredentials[field] && !String(legacyCredentials[field]).startsWith(CREDENTIAL_PREFIX))) {
+      db.prepare(`UPDATE med_compliance_profile SET institution_license=?, physician_qualification=?, ad_review_certificate=?, updated_at=? WHERE id=1`)
+        .run(
+          encryptCredential(legacyCredentials.institution_license, credentialKey),
+          encryptCredential(legacyCredentials.physician_qualification, credentialKey),
+          encryptCredential(legacyCredentials.ad_review_certificate, credentialKey),
+          legacyCredentials.updated_at ?? new Date().toISOString(),
+        );
+    }
+  }
 
   const now = () => new Date().toISOString();
   const flags = value => Array.isArray(value) ? [...new Set(value.map(String))].sort() : String(value || '').split(',').filter(Boolean);
@@ -575,10 +641,18 @@ export function openDb(dataDir) {
     },
     getMedCredentials() {
       const row = db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate, updated_at FROM med_compliance_profile WHERE id=1').get();
+      const decrypt = (value) => {
+        try {
+          return decryptCredential(value, credentialKey);
+        } catch {
+          console.warn('[db] 证照字段解密失败，请重新填写证照信息');
+          return '';
+        }
+      };
       return {
-        institutionLicense: row?.institution_license ?? '',
-        physicianQualification: row?.physician_qualification ?? '',
-        adReviewCertificate: row?.ad_review_certificate ?? '',
+        institutionLicense: decrypt(row?.institution_license),
+        physicianQualification: decrypt(row?.physician_qualification),
+        adReviewCertificate: decrypt(row?.ad_review_certificate),
         updatedAt: row?.updated_at ?? null,
       };
     },
@@ -591,7 +665,12 @@ export function openDb(dataDir) {
           physician_qualification=excluded.physician_qualification,
           ad_review_certificate=excluded.ad_review_certificate,
           updated_at=excluded.updated_at`)
-        .run(institutionLicense, physicianQualification, adReviewCertificate, time);
+        .run(
+          encryptCredential(institutionLicense, credentialKey),
+          encryptCredential(physicianQualification, credentialKey),
+          encryptCredential(adReviewCertificate, credentialKey),
+          time,
+        );
       return api.getMedCredentials();
     },
     findDownloadByFilePath(filePath) {

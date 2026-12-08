@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.mjs';
@@ -282,18 +283,29 @@ test('older blueprint rows gain draft publication status without being rewritten
   raw.exec(`CREATE TABLE ai_blueprints (
     blueprint_id TEXT PRIMARY KEY, kind TEXT NOT NULL, work_id TEXT, soyoung_slug TEXT,
     title TEXT NOT NULL, payload TEXT NOT NULL, compliance_status TEXT NOT NULL, created_at TEXT NOT NULL);
-    INSERT INTO ai_blueprints VALUES ('11111111-1111-4111-8111-111111111111','clone_plan',NULL,NULL,'旧草稿','{}','clean','2026-01-01T00:00:00.000Z');`);
+    INSERT INTO ai_blueprints VALUES ('11111111-1111-4111-8111-111111111111','clone_plan',NULL,NULL,'旧草稿','{}','clean','2026-01-01T00:00:00.000Z');
+    CREATE TABLE med_compliance_profile (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      institution_license TEXT NOT NULL DEFAULT '',
+      physician_qualification TEXT NOT NULL DEFAULT '',
+      ad_review_certificate TEXT NOT NULL DEFAULT '',
+      updated_at TEXT);
+    INSERT INTO med_compliance_profile VALUES (1,'旧-医许-明文','','','2026-01-01T00:00:00.000Z');`);
   raw.close();
   const db = openDb(dir);
   t.after(() => db.close());
   const row = db.getBlueprint('11111111-1111-4111-8111-111111111111');
   assert.equal(row.title, '旧草稿');
   assert.equal(row.publication_status, 'draft');
+  assert.equal(db.getMedCredentials().institutionLicense, '旧-医许-明文');
+  const migratedCredential = db.prepare('SELECT institution_license FROM med_compliance_profile WHERE id=1').get();
+  assert.match(migratedCredential.institution_license, /^enc:v1:/);
+  assert.ok(!migratedCredential.institution_license.includes('旧-医许-明文'));
   assert.deepEqual(db.getMedCredentials(), {
-    institutionLicense: '',
+    institutionLicense: '旧-医许-明文',
     physicianQualification: '',
     adReviewCertificate: '',
-    updatedAt: null,
+    updatedAt: '2026-01-01T00:00:00.000Z',
   });
 });
 
@@ -362,6 +374,10 @@ test('missing institution, physician or ad-review credentials block publish expo
     adReviewCertificate: '医广审-测试-3003',
     updatedAt: profile.updatedAt,
   });
+  const rawCredential = env.db.prepare('SELECT institution_license, physician_qualification, ad_review_certificate FROM med_compliance_profile WHERE id=1').get();
+  assert.match(rawCredential.institution_license, /^enc:v1:/);
+  assert.ok(!JSON.stringify(rawCredential).includes('医许-测试-1001'));
+  assert.equal(statSync(path.join(env.dir, 'med-credentials.key')).mode & 0o777, 0o600);
 
   const stillDraft = await post('/studio/topic-radar', { limit: 3 });
   assert.equal(stillDraft.status, 201);
