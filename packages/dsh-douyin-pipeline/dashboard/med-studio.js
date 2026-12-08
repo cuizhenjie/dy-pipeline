@@ -70,7 +70,45 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
   let soyoungItems = []
   let downloadsCache = []
   let blueprintsCache = []
+  let credentialGate = null
   const selectedSlugs = new Set()
+
+  function renderCredentialGate(gate) {
+    if (!gate) return ''
+    const title = gate.ready ? '证照清单已齐，可导出可发布文案' : '证照清单未齐，仅可保存草稿'
+    return `<div class="compliance-box${gate.ready ? '' : ' warn'}" data-credential-gate="${gate.ready ? 'ready' : 'blocked'}"><strong>${esc(title)}</strong><p>${esc(gate.message || '')}</p></div>`
+  }
+
+  function renderPublishFooter(bp) {
+    const ready = bp.publication_status === 'publish_ready'
+    return `<div class="card-actions"><span class="badge ${ready ? 'ok' : 'neutral'}" data-publication>${ready ? '可发布文案' : '草稿'}</span><button type="button" class="button" data-export-bp="${esc(bp.blueprint_id)}">导出可发布文案</button></div>${renderCredentialGate(credentialGate)}<pre class="export-copy" data-export-copy hidden aria-label="可发布文案"></pre>`
+  }
+
+  function applyCredentialForm(profile) {
+    const form = $('studio-credentials-form')
+    credentialGate = profile?.gate || null
+    if (form) {
+      form.elements.institutionLicense.value = profile?.institutionLicense || ''
+      form.elements.physicianQualification.value = profile?.physicianQualification || ''
+      form.elements.adReviewCertificate.value = profile?.adReviewCertificate || ''
+    }
+    const box = $('studio-credential-status')
+    if (!box) return
+    if (!credentialGate) {
+      box.hidden = true
+      box.replaceChildren()
+      return
+    }
+    box.className = `compliance-box${credentialGate.ready ? '' : ' warn'}`
+    box.dataset.credentialGate = credentialGate.ready ? 'ready' : 'blocked'
+    box.hidden = false
+    const title = credentialGate.ready ? '证照清单已齐，可导出可发布文案' : '证照清单未齐，仅可保存草稿'
+    box.innerHTML = `<strong>${esc(title)}</strong><p>${esc(credentialGate.message || '')}</p>`
+  }
+
+  async function loadCredentials() {
+    applyCredentialForm(await request('/studio/credentials'))
+  }
 
   async function loadSoyoung() {
     const form = $('soyoung-filter')
@@ -98,7 +136,7 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
     blueprintsCache = res.blueprints || []
     Table($('blueprint-rows'), blueprintsCache.length ? blueprintsCache.map(bp => `<tr>
       <td><strong>${esc(bp.title)}</strong><small class="mono">${esc(bp.blueprint_id)}</small></td>
-      <td>${esc(BLUEPRINT_KIND_LABEL[bp.kind] || bp.kind)}<small>${bp.compliance_status === 'warning' ? '含合规改写提醒' : '合规通过'}</small></td>
+      <td>${esc(BLUEPRINT_KIND_LABEL[bp.kind] || bp.kind)}<small>${bp.publication_status === 'publish_ready' ? '可发布文案' : '草稿'} · ${bp.compliance_status === 'warning' ? '含合规改写提醒' : '合规通过'}</small></td>
       <td>${formatTimestamp(bp.created_at)}</td>
       <td><div class="cell-actions"><button type="button" data-open-bp="${esc(bp.blueprint_id)}">查看</button><button type="button" class="danger" data-del-bp="${esc(bp.blueprint_id)}">删除</button></div></td>
     </tr>`).join('') : EmptyState('暂无 AI 拆解或选题蓝图，点击上方表单立即生成。', { columns: 4 }))
@@ -115,12 +153,12 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
   }
 
   async function loadStudio() {
-    await Promise.all([loadBlueprints(), loadDownloads()])
+    await Promise.all([loadBlueprints(), loadDownloads(), loadCredentials()])
   }
 
   function showBlueprint(bp) {
     const box = $('studio-output')
-    box.innerHTML = renderBlueprintDetail(bp)
+    box.innerHTML = renderBlueprintDetail(bp) + renderPublishFooter(bp)
     box.hidden = false
     box.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
   }
@@ -208,6 +246,24 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
 
   $('soyoung-seed-only')?.addEventListener('click', event => withBusy(event.currentTarget, () => seedSelected(false)))
   $('soyoung-seed-search')?.addEventListener('click', event => withBusy(event.currentTarget, () => seedSelected(true)))
+
+  $('studio-credentials-form')?.addEventListener('submit', event => {
+    event.preventDefault()
+    const form = event.currentTarget
+    withBusy(event.submitter, async () => {
+      const profile = await request('/studio/credentials', {
+        method: 'POST',
+        body: {
+          institutionLicense: form.elements.institutionLicense.value,
+          physicianQualification: form.elements.physicianQualification.value,
+          adReviewCertificate: form.elements.adReviewCertificate.value,
+        },
+      })
+      applyCredentialForm(profile)
+      await loadBlueprints()
+      announce(profile.gate?.ready ? '证照信息已保存，可以导出可发布文案。系统不核验真伪。' : '证照信息已保存。尚未齐备，当前只能保存草稿。')
+    })
+  })
 
   $('studio-topic-form')?.addEventListener('submit', event => {
     event.preventDefault()
@@ -297,7 +353,7 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
   })
 
   document.addEventListener('click', event => {
-    const btn = event.target.closest('button[data-soyoung-seed-one],button[data-soyoung-search-one],button[data-open-bp],button[data-del-bp],button[data-del-dl]')
+    const btn = event.target.closest('button[data-soyoung-seed-one],button[data-soyoung-search-one],button[data-open-bp],button[data-del-bp],button[data-del-dl],button[data-export-bp]')
     if (!btn) return
     if (btn.dataset.soyoungSeedOne) {
       return withBusy(btn, async () => {
@@ -310,6 +366,27 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
         const res = await request('/soyoung/seed-keywords', { method: 'POST', body: { slugs: [btn.dataset.soyoungSearchOne], autoSearch: true } })
         announce(`已写入 ${res.insertedCount} 个词条并提交 ${res.search?.jobs?.length || 0} 个抖音搜索任务。`)
         showView('tasks')
+      })
+    }
+    if (btn.dataset.exportBp) {
+      return withBusy(btn, async () => {
+        const box = $('studio-output')
+        try {
+          const res = await request(`/studio/blueprints/${encodeURIComponent(btn.dataset.exportBp)}/export`, { method: 'POST', body: {} })
+          const copy = box?.querySelector('[data-export-copy]')
+          if (copy) {
+            copy.hidden = false
+            copy.textContent = res.copy?.text || ''
+          }
+          const badge = box?.querySelector('[data-publication]')
+          if (badge) {
+            badge.className = 'badge ok'
+            badge.textContent = '可发布文案'
+          }
+          announce('已导出可发布文案。画面请使用本机构自有或已授权素材。证照编号未经政府部门核验。')
+        } finally {
+          await loadBlueprints()
+        }
       })
     }
     if (btn.dataset.openBp) {
