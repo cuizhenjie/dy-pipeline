@@ -255,9 +255,11 @@ test('topic radar still ranks hotspots from the local database only', async t =>
   assert.equal(sorted.status, 200);
   assert.deepEqual(sorted.body.works.map(work => work.aweme_id), [high, low]);
 
-  const radar = await post(`${env.baseUrl}/studio/topic-radar`, { category: '光电抗衰', limit: 3 });
+  const radar = await post(`${env.baseUrl}/studio/topic-radar`, { limit: 3 });
   assert.equal(radar.status, 201);
-  assert.equal(radar.body.blueprint.payload.referencedHotWorks, 2);
+  assert.equal(radar.body.blueprint.payload.status, 'ready');
+  assert.equal(radar.body.blueprint.payload.source, 'local_works');
+  assert.equal(radar.body.blueprint.payload.referencedWorks, 2);
   assert.equal(radar.body.blueprint.payload.topics[0].benchmarkWorkId, high);
   for (const topic of radar.body.blueprint.payload.topics) {
     assert.ok([high, low].includes(topic.benchmarkWorkId));

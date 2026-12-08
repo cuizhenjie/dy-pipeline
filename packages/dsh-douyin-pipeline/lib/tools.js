@@ -244,13 +244,13 @@ export const TOOLS = [
       ...(a.channel ? { channel: a.channel } : {}),
     }), null, 2))
   }),
-  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿；compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。asset_* 管理本账号素材库（只收 own_finished / authorized_grant，不收他人下载）。另有 list/get/delete 蓝图历史。', {
+  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿。topic_radar 按本地作品库互动排序选题，库不足返回中文空态，不轮换固定标题。compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。asset_* 管理本账号素材库（只收 own_finished / authorized_grant，不收他人下载）。另有 list/get/delete 蓝图历史。', {
     action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'clone_plan', 'compliance_check', 'credentials_get', 'credentials_save', 'export_copy', 'list', 'get', 'delete', 'asset_list', 'asset_get', 'asset_create', 'asset_update', 'asset_delete'] }),
     workId: string('对标作品 ID'),
     customCaption: string('自定义作品文案（hook_lab 可选替代）'),
     soyoungSlug: string('关联的医美项目 slug'),
-    category: string('topic_radar 类目筛选'),
-    keyword: string('topic_radar 关键词筛选'),
+    category: string('topic_radar 类目筛选：只排序本地作品里能对上该类目的项目，对不上则返回空态'),
+    keyword: string('topic_radar 关键词筛选：只排序本地作品库里命中该词的作品'),
     persona: string('clone_plan 人设', { enum: ['doctor_ip', 'consultant_ip', 'diary_ip'] }),
     text: string('compliance_check 待检测口播/标题文案'),
     institutionLicense: string('机构许可编号，运营人员自行填写，系统不核验'),

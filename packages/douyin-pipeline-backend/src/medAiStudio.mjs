@@ -146,6 +146,56 @@ function summarizeCommentPains(comments) {
   return counts.filter(c => c.count > 0).sort((a, b) => b.count - a.count);
 }
 
+// 与 db.listWorks 的 engagement_desc 同一口径，避免雷达排序和作品库排序各算一套。
+const TOPIC_RADAR_SCAN_LIMIT = 1000;
+const TOPIC_RADAR_COMMENT_WORKS = 8;
+
+function engagementOf(work) {
+  const nonNegative = value => {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+  return {
+    score: nonNegative(work?.digg_count)
+      + nonNegative(work?.comment_count) * 2
+      + nonNegative(work?.collect_count) * 2
+      + nonNegative(work?.share_count) * 3,
+  };
+}
+
+function normalizeSlugList(value) {
+  if (Array.isArray(value)) return [...new Set(value.map(item => String(item || '').trim()).filter(Boolean))];
+  if (typeof value === 'string' && value.trim()) return [value.trim()];
+  return [];
+}
+
+function excerpt(text, max) {
+  const compact = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!compact) return '';
+  return compact.length > max ? `${compact.slice(0, max)}…` : compact;
+}
+
+// 只在词条名称/别名/品牌/搜索词真正出现在作品文案或关键词里时才关联项目。
+// 对不上就保持未关联，不能回退到词库第一条，否则空库或无关作品会被装成某个项目的热点。
+function matchLocalProject(work, items) {
+  const text = `${work?.caption || ''} ${(work?.keywords || []).join(' ')} ${work?.keyword || ''}`.toLowerCase();
+  let best = null;
+  let bestScore = 0;
+  for (const item of items || []) {
+    let score = 0;
+    const terms = [item.name, ...(item.aliases || []), ...(item.brands || []), ...(item.search_keywords || [])];
+    for (const term of terms) {
+      const needle = String(term || '').trim().toLowerCase();
+      if (needle.length >= 2 && text.includes(needle)) score += needle.length;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return bestScore > 0 ? best : null;
+}
+
 export class MedAiStudio {
   constructor({ db, soyoungService } = {}) {
     this.db = db;
@@ -266,65 +316,164 @@ export class MedAiStudio {
   }
 
   createTopicRadar({ category = 'all', soyoungSlugs = [], keyword = '', limit = 8 } = {}) {
-    const safeLimit = Math.max(3, Math.min(20, Number(limit) || 8));
-    const items = soyoungSlugs?.length
-      ? soyoungSlugs.map(slug => this.db.getSoyoungItem(slug)).filter(Boolean)
-      : this.db.listSoyoungItems({ category, limit: 30 });
-    // 热点排序只读本地作品库。不在这里接入外部榜单或新的采集源。
-    const hotWorks = this.db.listWorks({
-      ...(keyword ? { keyword } : {}),
+    const safeLimit = Math.max(1, Math.min(20, Number(limit) || 8));
+    const keywordFilter = String(keyword || '').trim();
+    const slugFilter = normalizeSlugList(soyoungSlugs);
+    const categoryFilter = category && category !== 'all' ? String(category) : '';
+    const libraryWorkCount = this.db.countWorks({});
+    const scanned = libraryWorkCount === 0 ? [] : this.db.listWorks({
+      ...(keywordFilter ? { keyword: keywordFilter } : {}),
       sort: 'engagement_desc',
-      limit: 30,
+      limit: TOPIC_RADAR_SCAN_LIMIT,
+    });
+    const scopeLabel = slugFilter.length
+      ? `项目 ${slugFilter.join('、')}`
+      : (categoryFilter || (keywordFilter ? `关键词 ${keywordFilter}` : '全库'));
+    const filters = {
+      category: categoryFilter || 'all',
+      keyword: keywordFilter || null,
+      soyoungSlugs: slugFilter,
+      generatedCount: 0,
+    };
+    const ranking = {
+      basis: 'local_works_engagement',
+      formula: 'digg_count + comment_count * 2 + collect_count * 2 + share_count * 3',
+      scanLimit: TOPIC_RADAR_SCAN_LIMIT,
+    };
+
+    const persist = ({ status, reason, message, topics, compliance }) => this.db.insertBlueprint({
+      kind: 'topic_radar',
+      soyoung_slug: topics[0]?.soyoungSlug ?? null,
+      title: topics.length
+        ? `医美热点选题雷达 · ${categoryFilter || (keywordFilter || '全库')} (${topics.length}条)`
+        : `医美热点选题雷达 · 本地作品不足（${scopeLabel}）`,
+      payload: {
+        status,
+        reason,
+        message,
+        source: 'local_works',
+        filters: { ...filters, generatedCount: topics.length },
+        referencedWorks: scanned.length,
+        libraryWorkCount,
+        topics,
+        ranking,
+        compliance,
+        publishGate: draftPublishGate(),
+      },
+      compliance_status: compliance.status,
     });
 
-    const topics = [];
-    for (let i = 0; i < safeLimit; i += 1) {
-      const item = items[i % Math.max(1, items.length)];
-      if (!item) break;
-      const pain = item.pain_points[i % Math.max(1, item.pain_points.length)] || '恢复期与避坑';
-      const benchmarkWork = hotWorks.find(w =>
-        String(w.caption || '').includes(item.name) || (w.keywords || []).some(k => k.includes(item.name))
-      ) || hotWorks[i % Math.max(1, hotWorks.length)] || null;
-      const hookStyles = [
-        `做「${item.name}」前先别急着交钱！这 3 类人做了大概率觉得不值`,
-        `实话实说：「${item.name}」的${pain}到底有多明显？一分钟讲清真实预期`,
-        `同样预算做「${item.category}」，${item.name}和同类项目到底怎么选才不踩雷？`,
-      ];
-      const title = `${item.name}｜${pain}深度避坑与适配人群指南`;
-      const hook3s = hookStyles[i % hookStyles.length];
-      const baseScore = benchmarkWork?.digg_count ? Math.min(98, 76 + Math.round(Math.log10(benchmarkWork.digg_count + 10) * 5)) : 82 - (i % 5);
-      topics.push({
-        rank: i + 1,
-        title,
-        category: item.category,
-        targetProject: item.name,
-        soyoungSlug: item.slug,
-        audiencePain: pain,
-        hook3s,
-        contentAngle: i % 2 === 0 ? '反常识避坑 + 正品/资质验真教学' : '真实恢复期时间线 + 面诊决策对照表',
-        potentialScore: baseScore,
-        benchmarkWorkId: benchmarkWork?.aweme_id ?? null,
-        benchmarkDigg: benchmarkWork?.digg_count ?? null,
-        ctaDesign: '引导评论区留言自身肤质/部位特征，做客观适配度科普回复（不承诺疗效）',
+    if (libraryWorkCount === 0) {
+      return persist({
+        status: 'empty',
+        reason: 'empty_library',
+        message: '本地作品库还没有已采集作品，无法按互动排序选题。请先把作品采集进本地库，再生成选题雷达。',
+        topics: [],
+        compliance: this.checkCompliance(''),
+      });
+    }
+    if (!scanned.length) {
+      return persist({
+        status: 'insufficient',
+        reason: 'keyword_empty',
+        message: `关键词「${keywordFilter}」在本地作品库中没有对应作品，无法按互动排序选题。`,
+        topics: [],
+        compliance: this.checkCompliance(''),
       });
     }
 
-    const complianceText = topics.map(t => `${t.title} ${t.hook3s}`).join('\n');
-    const compliance = this.checkCompliance(complianceText);
-    const payload = {
-      filters: { category, keyword: keyword || null, generatedCount: topics.length },
-      referencedHotWorks: hotWorks.length,
+    const catalog = slugFilter.length
+      ? slugFilter.map(slug => this.db.getSoyoungItem(slug)).filter(Boolean)
+      : this.db.listSoyoungItems({ category: categoryFilter || 'all', limit: 200 });
+    const clusters = new Map();
+    for (const work of scanned) {
+      const project = matchLocalProject(work, catalog);
+      if ((categoryFilter || slugFilter.length) && !project) continue;
+      if (categoryFilter && project.category !== categoryFilter) continue;
+      const key = project
+        ? `project:${project.slug}`
+        : `keyword:${(work.keywords && work.keywords[0]) || work.keyword || 'unlinked'}`;
+      let cluster = clusters.get(key);
+      if (!cluster) {
+        cluster = { key, project, keyword: (work.keywords && work.keywords[0]) || work.keyword || null, works: [] };
+        clusters.set(key, cluster);
+      }
+      cluster.works.push(work);
+    }
+
+    if (!clusters.size) {
+      const target = slugFilter.length ? `所选项目（${slugFilter.join('、')}）` : `类目「${categoryFilter}」`;
+      return persist({
+        status: 'insufficient',
+        reason: 'project_sparse',
+        message: `${target}下没有已采集且能对上本地项目词条的作品，无法按互动排序选题。请先采集该项目的作品，或放宽筛选。`,
+        topics: [],
+        compliance: this.checkCompliance(''),
+      });
+    }
+
+    const ranked = [...clusters.values()]
+      .map(cluster => {
+        cluster.works.sort((a, b) => engagementOf(b).score - engagementOf(a).score || String(a.aweme_id).localeCompare(String(b.aweme_id)));
+        cluster.engagement = cluster.works.reduce((sum, work) => sum + engagementOf(work).score, 0);
+        return cluster;
+      })
+      .filter(cluster => cluster.engagement > 0)
+      .sort((a, b) => b.engagement - a.engagement || b.works.length - a.works.length || a.key.localeCompare(b.key))
+      .slice(0, safeLimit);
+
+    if (!ranked.length) {
+      return persist({
+        status: 'insufficient',
+        reason: 'engagement_sparse',
+        message: '本地作品库里还没有可用的互动数据（点赞、评论、收藏或分享），无法按热度排序选题。请先采集带互动量的作品。',
+        topics: [],
+        compliance: this.checkCompliance(''),
+      });
+    }
+
+    const topEngagement = ranked[0].engagement;
+    const topics = ranked.map((cluster, index) => {
+      const benchmark = cluster.works[0];
+      const comments = cluster.works.slice(0, TOPIC_RADAR_COMMENT_WORKS).flatMap(work => this.db.listComments(work.aweme_id));
+      const pains = summarizeCommentPains(comments);
+      const topPain = pains[0] || null;
+      const projectName = cluster.project?.name || cluster.keyword || '未关联项目';
+      const caption = String(benchmark.caption || '').trim();
+      const titleExcerpt = excerpt(caption, 36);
+      const hookPattern = classifyHook(caption);
+      return {
+        rank: index + 1,
+        title: titleExcerpt ? `${projectName} · ${titleExcerpt}` : `${projectName} · 作品 ${benchmark.aweme_id}`,
+        category: cluster.project?.category || '未关联项目',
+        targetProject: projectName,
+        soyoungSlug: cluster.project?.slug ?? null,
+        audiencePain: topPain ? topPain.label : '本地评论未形成可归类痛点',
+        audiencePainSamples: topPain ? topPain.samples : [],
+        commentPainCounts: pains.map(pain => ({ label: pain.label, count: pain.count })),
+        hook3s: excerpt(caption, 55) || '代表作没有文案，无法摘录开头',
+        hookType: hookPattern.type,
+        contentAngle: `按本地作品互动排序。代表作开头属于「${hookPattern.type}」，簇内 ${cluster.works.length} 条作品，互动分 ${cluster.engagement}。`,
+        potentialScore: Math.max(1, Math.round((cluster.engagement / topEngagement) * 100)),
+        engagementScore: cluster.engagement,
+        workCount: cluster.works.length,
+        benchmarkWorkId: benchmark.aweme_id,
+        benchmarkDigg: benchmark.digg_count ?? null,
+        supportingWorkIds: cluster.works.slice(0, 5).map(work => work.aweme_id),
+        commentSampleCount: comments.length,
+        ctaDesign: topPain
+          ? `本地评论里「${topPain.label}」出现 ${topPain.count} 次，可围绕该痛点做科普回复，不承诺疗效。`
+          : '本地评论样本不足或未命中已知痛点，先补充评论后再设计互动引导。',
+        source: 'local_works',
+      };
+    });
+    const compliance = this.checkCompliance(topics.map(topic => `${topic.title}\n${topic.hook3s}`).join('\n'));
+    return persist({
+      status: 'ready',
+      reason: null,
+      message: `已按本地作品库互动量排序 ${topics.length} 条选题。`,
       topics,
       compliance,
-      publishGate: draftPublishGate(),
-    };
-
-    return this.db.insertBlueprint({
-      kind: 'topic_radar',
-      soyoung_slug: items[0]?.slug ?? null,
-      title: `医美热点选题雷达 · ${category === 'all' ? '全类目' : category} (${topics.length}条)`,
-      payload,
-      compliance_status: compliance.status,
     });
   }
 

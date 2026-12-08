@@ -229,7 +229,7 @@ export function bundledSkills() {
     ['douyin-collect', '管理抖音采集关键词、导入内部矩阵链接、追踪任务、查询原始作品评论及导出。'],
     ['douyin-interaction-review', '从已入库数据创建固定内容复盘快照，查看互动与采集完整性，导出离线交互 HTML。'],
     ['hook-lab', '医美爆款短视频黄金3秒钩子解剖、评论痛点提取与脚本叙事结构逆向拆解（对标 SkillHub hook-lab）。'],
-    ['med-topic-radar', '基于新氧医美百科(soyoung.com/itemk)项目图谱与抖音热门互动数据生成高转化医美自媒体热点选题。'],
+    ['med-topic-radar', '按本地作品库的互动量和项目归类排序医美选题。库为空或当前项目作品不足时返回空态，不编造热点。'],
     ['douyin-media-dl', '通过本机 DDR 或可选 RedFox 下载抖音热门作品到本机下载目录，供拆解存档。这些下载不是可复用素材库。'],
     ['med-clone-studio', '结合医美三大IP人设生成合规克隆分镜。镜号只引用本账号已授权素材，不引用他人下载成片。'],
   ]

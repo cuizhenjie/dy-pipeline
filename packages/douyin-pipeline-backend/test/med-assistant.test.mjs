@@ -245,7 +245,17 @@ test('MedAiStudio hook-lab, topic-radar, clone-plan and medical ad compliance ch
   });
   assert.equal(radarRes.status, 201);
   const radarBp = (await radarRes.json()).blueprint;
-  assert.equal(radarBp.payload.topics.length, 4);
+  assert.equal(radarBp.payload.status, 'ready');
+  assert.equal(radarBp.payload.source, 'local_works');
+  assert.equal(radarBp.payload.topics.length, 1);
+  const radarTopic = radarBp.payload.topics[0];
+  assert.equal(radarTopic.soyoungSlug, 'thermage-flx');
+  assert.equal(radarTopic.benchmarkWorkId, '7400000000000000099');
+  assert.equal(radarTopic.workCount, 1);
+  assert.equal(radarTopic.audiencePain, '价格与预算透明度');
+  assert.equal(radarTopic.hook3s, '千万别盲目做第五代热玛吉！这3个面诊验真细节不看容易踩坑');
+  assert.equal(radarTopic.potentialScore, 100);
+  assert.ok(!JSON.stringify(radarBp.payload).includes('深度避坑与适配人群指南'));
 
   const cloneRes = await fetch(`${env.baseUrl}/studio/clone-plan`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -356,10 +366,12 @@ test('missing institution, physician or ad-review credentials block publish expo
     updatedAt: profile.updatedAt,
   });
 
-  const stillDraft = await post('/studio/topic-radar', { category: '光电抗衰', limit: 3 });
+  const stillDraft = await post('/studio/topic-radar', { limit: 3 });
   assert.equal(stillDraft.status, 201);
   const radarBp = (await stillDraft.json()).blueprint;
   assert.equal(radarBp.publication_status, 'draft');
+  assert.equal(radarBp.payload.status, 'ready');
+  assert.equal(radarBp.payload.topics[0].benchmarkWorkId, '7400000000000000088');
 
   const exported = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
   assert.equal(exported.status, 200);
@@ -405,4 +417,167 @@ test('missing institution, physician or ad-review credentials block publish expo
   assert.equal(blockedAgain.status, 403);
   assert.match((await blockedAgain.json()).message, /尚未填写「医师资格」/);
   assert.equal((await post('/studio/blueprints/11111111-1111-4111-8111-111111111111/export', {})).status, 404);
+});
+
+function insertRankedWork(db, { id, title, keyword, stats }) {
+  db.upsertWork({
+    videoId: id,
+    title,
+    publishedAt: '2026-12-01T10:00:00.000Z',
+    authorProfile: { id: `author-${id}`, handle: `h-${id}`, name: '测试作者' },
+    stats,
+  }, { source: 'external', keyword });
+}
+
+test('topic radar ranks local works and refuses to invent topics when the library is empty or off-project', async t => {
+  const emptyEnv = await setupEnv(t);
+  const emptyRes = await fetch(`${emptyEnv.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category: '光电抗衰', limit: 8 }),
+  });
+  assert.equal(emptyRes.status, 201);
+  const emptyBp = (await emptyRes.json()).blueprint;
+  assert.equal(emptyBp.payload.status, 'empty');
+  assert.equal(emptyBp.payload.reason, 'empty_library');
+  assert.equal(emptyBp.payload.topics.length, 0);
+  assert.match(emptyBp.payload.message, /本地作品库/);
+  assert.equal(emptyBp.soyoung_slug, null);
+  assert.ok(!JSON.stringify(emptyBp.payload).includes('先别急着交钱'));
+
+  const env = await setupEnv(t);
+  const thermageHigh = { diggCount: 1200, commentCount: 180, collectCount: 460, shareCount: 95 };
+  const thermageLow = { diggCount: 200, commentCount: 20, collectCount: 40, shareCount: 10 };
+  const ultrasound = { diggCount: 5000, commentCount: 400, collectCount: 800, shareCount: 100 };
+  const water = { diggCount: 80, commentCount: 10, collectCount: 20, shareCount: 2 };
+  const vlog = { diggCount: 9000, commentCount: 0, collectCount: 0, shareCount: 0 };
+  insertRankedWork(env.db, {
+    id: '7400000000000000101',
+    title: '第五代热玛吉面诊前先核对发数，别只看报价',
+    keyword: '热玛吉避坑',
+    stats: thermageHigh,
+  });
+  insertRankedWork(env.db, {
+    id: '7400000000000000102',
+    title: '第五代热玛吉做完一周的真实肿胀记录',
+    keyword: '热玛吉避坑',
+    stats: thermageLow,
+  });
+  insertRankedWork(env.db, {
+    id: '7400000000000000103',
+    title: '半岛超声炮恢复期到底肿几天，刀头和炮头别搞混',
+    keyword: '超声炮避坑',
+    stats: ultrasound,
+  });
+  insertRankedWork(env.db, {
+    id: '7400000000000000104',
+    title: '基础补水水光针打完鼓包几天能化妆',
+    keyword: '水光针',
+    stats: water,
+  });
+  insertRankedWork(env.db, {
+    id: '7400000000000000105',
+    title: '今天天气不错随便拍一条',
+    keyword: '日常vlog',
+    stats: vlog,
+  });
+  env.db.insertComment({ id: 'pain-1', text: '超声炮疼不疼，麻药敷多久？', likes: 12, publishedAt: '2026-12-02T01:00:00Z', author: { id: 'u1', name: '甲' } }, '7400000000000000103');
+  env.db.insertComment({ id: 'pain-2', text: '热玛吉多少钱，会不会馒化？', likes: 9, publishedAt: '2026-12-02T02:00:00Z', author: { id: 'u2', name: '乙' } }, '7400000000000000101');
+
+  const score = stats => stats.diggCount + stats.commentCount * 2 + stats.collectCount * 2 + stats.shareCount * 3;
+  const rankedRes = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category: 'all', limit: 8 }),
+  });
+  assert.equal(rankedRes.status, 201);
+  const ranked = (await rankedRes.json()).blueprint.payload;
+  assert.equal(ranked.status, 'ready');
+  assert.deepEqual(ranked.topics.map(topic => topic.benchmarkWorkId), [
+    '7400000000000000105',
+    '7400000000000000103',
+    '7400000000000000101',
+    '7400000000000000104',
+  ]);
+  assert.equal(ranked.topics[0].soyoungSlug, null);
+  assert.equal(ranked.topics[0].targetProject, '日常vlog');
+  assert.equal(ranked.topics[0].potentialScore, 100);
+  assert.equal(ranked.topics[1].soyoungSlug, 'peninsula-ultrasound');
+  assert.equal(ranked.topics[1].audiencePain, '痛感与麻药体感');
+  assert.equal(ranked.topics[1].engagementScore, score(ultrasound));
+  assert.equal(ranked.topics[2].soyoungSlug, 'thermage-flx');
+  assert.equal(ranked.topics[2].workCount, 2);
+  assert.equal(ranked.topics[2].engagementScore, score(thermageHigh) + score(thermageLow));
+  assert.deepEqual(ranked.topics[2].supportingWorkIds, ['7400000000000000101', '7400000000000000102']);
+  assert.equal(ranked.topics[2].audiencePain, '价格与预算透明度');
+  assert.equal(ranked.topics[3].soyoungSlug, 'hydrating-meso');
+  assert.ok(ranked.topics[1].potentialScore < ranked.topics[0].potentialScore);
+  assert.ok(ranked.topics.every(topic => topic.source === 'local_works'));
+  assert.ok(!JSON.stringify(ranked).includes('一分钟讲清真实预期'));
+
+  const limited = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ limit: 1 }),
+  });
+  const limitedTopics = (await limited.json()).blueprint.payload.topics;
+  assert.equal(limitedTopics.length, 1);
+  assert.equal(limitedTopics[0].benchmarkWorkId, '7400000000000000105');
+
+  const photoaging = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category: '光电抗衰' }),
+  });
+  const photoTopics = (await photoaging.json()).blueprint.payload.topics;
+  assert.deepEqual(photoTopics.map(topic => topic.soyoungSlug), ['peninsula-ultrasound', 'thermage-flx']);
+
+  const missedCategory = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category: '美肤祛斑' }),
+  });
+  const missedCategoryBp = (await missedCategory.json()).blueprint.payload;
+  assert.equal(missedCategoryBp.status, 'insufficient');
+  assert.equal(missedCategoryBp.reason, 'project_sparse');
+  assert.equal(missedCategoryBp.topics.length, 0);
+  assert.match(missedCategoryBp.message, /美肤祛斑/);
+
+  const projectOnly = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ soyoungSlugs: ['thermage-flx'] }),
+  });
+  const projectTopics = (await projectOnly.json()).blueprint.payload.topics;
+  assert.equal(projectTopics.length, 1);
+  assert.equal(projectTopics[0].soyoungSlug, 'thermage-flx');
+  assert.equal(projectTopics[0].workCount, 2);
+
+  const byKeyword = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keyword: '超声炮避坑' }),
+  });
+  const keywordTopics = (await byKeyword.json()).blueprint.payload.topics;
+  assert.equal(keywordTopics.length, 1);
+  assert.equal(keywordTopics[0].benchmarkWorkId, '7400000000000000103');
+
+  const missingKeyword = await fetch(`${env.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keyword: '不存在的词' }),
+  });
+  const missingKeywordBp = (await missingKeyword.json()).blueprint.payload;
+  assert.equal(missingKeywordBp.status, 'insufficient');
+  assert.equal(missingKeywordBp.reason, 'keyword_empty');
+  assert.match(missingKeywordBp.message, /不存在的词/);
+
+  const sparseEnv = await setupEnv(t);
+  insertRankedWork(sparseEnv.db, {
+    id: '7400000000000000106',
+    title: '第五代热玛吉文案还在，但没有互动数据',
+    keyword: '热玛吉避坑',
+    stats: { diggCount: 0, commentCount: 0, collectCount: 0, shareCount: 0 },
+  });
+  const sparseRes = await fetch(`${sparseEnv.baseUrl}/studio/topic-radar`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  const sparseBp = (await sparseRes.json()).blueprint.payload;
+  assert.equal(sparseBp.status, 'insufficient');
+  assert.equal(sparseBp.reason, 'engagement_sparse');
+  assert.equal(sparseBp.topics.length, 0);
+  assert.match(sparseBp.message, /互动数据/);
 });

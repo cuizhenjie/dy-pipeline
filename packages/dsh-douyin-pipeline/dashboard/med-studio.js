@@ -42,8 +42,13 @@ function renderBlueprintDetail(bp) {
   const complianceHtml = `<div class="compliance-box ${compliance.status === 'warning' ? 'warn' : ''}"><strong>医疗广告合规状态：${compliance.status === 'warning' ? `发现 ${compliance.hits?.length || 0} 处风险词（已自动提供替换建议）` : '暂未命中高风险违禁词'}</strong>${compliance.hits?.length ? `<ul>${compliance.hits.map(h => `<li><code>${esc(h.term)}</code>（${esc(h.category)}）→ 建议替换为「${esc(h.replacement)}」</li>`).join('')}</ul>` : ''}</div>`
 
   if (bp.kind === 'topic_radar') {
-    const rows = (p.topics || []).map(t => `<tr><td><strong>#${t.rank} ${esc(t.title)}</strong><small>${esc(t.category)} · ${esc(t.targetProject)} · 推荐分 ${t.potentialScore}</small></td><td><p>${esc(t.hook3s)}</p><small>痛点：${esc(t.audiencePain)} · 角度：${esc(t.contentAngle)}</small></td><td>${esc(t.ctaDesign)}</td></tr>`).join('')
-    return `<div class="card-heading"><div><h2>${esc(bp.title)}</h2><small class="mono">${esc(bp.blueprint_id)}</small></div></div>${complianceHtml}<div class="table-wrap"><table><thead><tr><th>选题标题</th><th>黄金3秒 Hook 与切入点</th><th>合规 CTA</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    const topics = p.topics || []
+    const heading = `<div class="card-heading"><div><h2>${esc(bp.title)}</h2><small class="mono">${esc(bp.blueprint_id)}</small></div></div>`
+    if (!topics.length || p.status === 'empty' || p.status === 'insufficient') {
+      return `${heading}<div class="scope-note" data-topic-radar-status="${esc(p.status || 'insufficient')}"><strong>${esc(p.message || '本地作品不足，无法按互动排序选题。')}</strong><p>选题只来自已经采集进本地作品库的互动数据。库为空或当前项目下作品太少时，不会用固定标题轮换补选题。</p></div>`
+    }
+    const rows = topics.map(t => `<tr><td><strong>#${t.rank} ${esc(t.title)}</strong><small>${esc(t.category)} · ${esc(t.targetProject)} · 互动分 ${t.engagementScore ?? '—'} · 相对热度 ${t.potentialScore}${t.workCount ? ` · ${t.workCount} 条作品` : ''}</small></td><td><p>${esc(t.hook3s)}</p><small>评论痛点：${esc(t.audiencePain)} · ${esc(t.contentAngle || '')}</small></td><td>${esc(t.ctaDesign)}</td></tr>`).join('')
+    return `${heading}${complianceHtml}<p class="helper">排序依据是本地作品的点赞、评论、收藏和分享，并按能对上的项目归类。开头摘自代表作原文，不是固定标题模板。</p><div class="table-wrap"><table><thead><tr><th>选题标题</th><th>代表作开头与评论痛点</th><th>互动引导</th></tr></thead><tbody>${rows}</tbody></table></div>`
   }
 
   if (bp.kind === 'hook_lab') {
@@ -332,7 +337,8 @@ export function createMedStudio({ request, withBusy, announce, reportError, show
       })
       showBlueprint(res.blueprint)
       await loadBlueprints()
-      announce('已生成医美热点选题雷达方案。')
+      const payload = res.blueprint?.payload || {}
+      announce(payload.message || (payload.topics?.length ? `已按本地作品互动排序生成 ${payload.topics.length} 条选题。` : '本地作品不足，未生成选题。'))
     })
   })
 
