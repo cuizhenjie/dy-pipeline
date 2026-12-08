@@ -20,7 +20,9 @@ description: 医美爆款合规克隆与三大 IP 人设分镜脚本文案生成
    - 与用户确认本次克隆要采用的 IP 人设（默认 `doctor_ip`）及关联的新氧医美词条 `soyoungSlug`。
 
 2. **生成合规分镜克隆方案**：
-   - 调用 `douyin_med_studio(action='clone_plan', workId=..., soyoungSlug=..., persona=...)`。这一步只保存草稿，不表示可以发布。
+   - 若用户要把本账号成片挂到镜号，先用 `douyin_med_studio(action='asset_create', ...)` 登记素材：`source` 只能是 `own_finished` 或 `authorized_grant`，并在可复用前把 `authorizationStatus` 标为 `authorized`。可用 `soyoungSlug` 关联医美项目。
+   - 调用 `douyin_med_studio(action='clone_plan', workId=..., soyoungSlug=..., persona=..., assetIds='素材UUID')`。`assetIds` 按镜号顺序对应，最多 5 个；未授权、已撤回，或项目不一致的素材会被拒绝。这一步只保存草稿，不表示可以发布。
+   - 不要把 `douyin_media_download` 的下载 ID 或他人成片路径传进 `assetIds`。下载队列不是素材库。
    - 对用户输出的每段口播词与标题，若包含手写修改，必须再调用 `douyin_med_studio(action='compliance_check', text=...)` 扫描一遍。
    - 克隆结果只有分镜文案和本机构自有素材的拍摄说明。不要提供对标原片下载、画面复刻或搬运字幕。
 
@@ -37,5 +39,5 @@ description: 医美爆款合规克隆与三大 IP 人设分镜脚本文案生成
 
 5. **交付结构**：
    - 对标判断（借什么结构 / 换什么内容 / 哪些原片元素借不走）；
-   - 5 镜逐秒分镜表（时间轴 / 镜头画面 / 口播台词 / 屏幕花字）；
+   - 5 镜逐秒分镜表（镜号 / 时间轴 / 镜头画面 / 口播台词 / 屏幕花字 / 已授权素材 ID）；
    - 合规自检结果与 3 条系列化续集选题。

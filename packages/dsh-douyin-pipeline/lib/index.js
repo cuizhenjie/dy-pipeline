@@ -63,6 +63,9 @@ const routes = [
   [/^\/redfox\/search$/, ['POST'], []],
   [/^\/downloads$/, ['GET', 'POST'], ['workId', 'limit']],
   [/^\/downloads\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
+  // 本账号素材库。查询参数不含 downloadId：他人下载不能从这里导入。
+  [/^\/assets$/, ['GET', 'POST'], ['soyoungSlug', 'authorizationStatus', 'source', 'limit']],
+  [/^\/assets\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'PATCH', 'DELETE'], []],
   [/^\/studio\/blueprints$/, ['GET'], ['kind', 'workId', 'limit']],
   [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}\/export$/, ['POST'], []],
   [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
@@ -227,8 +230,8 @@ export function bundledSkills() {
     ['douyin-interaction-review', '从已入库数据创建固定内容复盘快照，查看互动与采集完整性，导出离线交互 HTML。'],
     ['hook-lab', '医美爆款短视频黄金3秒钩子解剖、评论痛点提取与脚本叙事结构逆向拆解（对标 SkillHub hook-lab）。'],
     ['med-topic-radar', '基于新氧医美百科(soyoung.com/itemk)项目图谱与抖音热门互动数据生成高转化医美自媒体热点选题。'],
-    ['douyin-media-dl', '通过本机 DDR 或可选 RedFox 双模采集抖音热门作品并异步下载无水印视频/图文素材到本地。'],
-    ['med-clone-studio', '结合医美三大IP人设（医生/美学顾问/求美日志）生成爆款结构合规克隆分镜脚本与医疗违禁词自检。'],
+    ['douyin-media-dl', '通过本机 DDR 或可选 RedFox 下载抖音热门作品到本机下载目录，供拆解存档。这些下载不是可复用素材库。'],
+    ['med-clone-studio', '结合医美三大IP人设生成合规克隆分镜。镜号只引用本账号已授权素材，不引用他人下载成片。'],
   ]
   return definitions.map(([skillName, description]) => {
     const locator = new URL(`../skills/${skillName}/SKILL.md`, import.meta.url)

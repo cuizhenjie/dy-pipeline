@@ -36,6 +36,10 @@ function identifier(value, kind = 'ID') {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw new Error(`${kind} 格式无效`)
   return value
 }
+function assetUuid(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) throw new Error('素材 ID 格式无效')
+  return value
+}
 function numericId(value) {
   if (!/^\d{1,30}$/.test(value)) throw new Error('ID 必须是数字字符串')
   return value
@@ -240,11 +244,11 @@ export const TOOLS = [
       ...(a.channel ? { channel: a.channel } : {}),
     }), null, 2))
   }),
-  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿；compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。另有 list/get/delete 蓝图历史。', {
-    action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'clone_plan', 'compliance_check', 'credentials_get', 'credentials_save', 'export_copy', 'list', 'get', 'delete'] }),
+  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿；compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。asset_* 管理本账号素材库（只收 own_finished / authorized_grant，不收他人下载）。另有 list/get/delete 蓝图历史。', {
+    action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'clone_plan', 'compliance_check', 'credentials_get', 'credentials_save', 'export_copy', 'list', 'get', 'delete', 'asset_list', 'asset_get', 'asset_create', 'asset_update', 'asset_delete'] }),
     workId: string('对标作品 ID'),
     customCaption: string('自定义作品文案（hook_lab 可选替代）'),
-    soyoungSlug: string('关联的新氧医美词条 slug'),
+    soyoungSlug: string('关联的医美项目 slug'),
     category: string('topic_radar 类目筛选'),
     keyword: string('topic_radar 关键词筛选'),
     persona: string('clone_plan 人设', { enum: ['doctor_ip', 'consultant_ip', 'diary_ip'] }),
@@ -253,7 +257,15 @@ export const TOOLS = [
     physicianQualification: string('医师资格编号，运营人员自行填写，系统不核验'),
     adReviewCertificate: string('医疗广告审查证明文号，运营人员自行填写，系统不核验'),
     kind: string('list 筛选类型', { enum: ['all', 'hook_lab', 'topic_radar', 'clone_plan'] }),
-    id: string('蓝图 UUID（get / delete / export_copy 必填）'),
+    id: string('蓝图或素材 UUID（get / delete / export_copy / asset_get / asset_update / asset_delete 必填）'),
+    title: string('素材标题'),
+    source: string('素材来源：own_finished 本账号成片 / authorized_grant 已获授权', { enum: ['own_finished', 'authorized_grant'] }),
+    authorizationStatus: string('授权状态', { enum: ['pending', 'authorized', 'revoked'] }),
+    filePath: string('用户自有的本机文件路径'),
+    fileName: string('文件名'),
+    notes: string('备注'),
+    tags: string('标签，逗号分隔'),
+    assetIds: string('clone_plan 要挂到镜号上的素材 UUID，逗号分隔，最多 5 个'),
   }, ['action'], async a => {
     if (a.workId) numericId(a.workId)
     if (a.action === 'list') {
@@ -295,10 +307,42 @@ export const TOOLS = [
         ...(a.soyoungSlug ? { soyoungSlugs: [a.soyoungSlug] } : {}),
       }), null, 2))
     }
+    if (a.action === 'asset_list') {
+      return truncate(JSON.stringify(await api('GET', `/assets?${query(a, ['soyoungSlug', 'authorizationStatus', 'source'])}`), null, 2))
+    }
+    if (a.action === 'asset_get' || a.action === 'asset_delete') {
+      const id = assetUuid(a.id)
+      return truncate(JSON.stringify(await api(a.action === 'asset_delete' ? 'DELETE' : 'GET', `/assets/${id}`), null, 2))
+    }
+    if (a.action === 'asset_create' || a.action === 'asset_update') {
+      if (a.action === 'asset_create' && !a.title) throw new Error('asset_create 需要 title')
+      if (a.action === 'asset_create' && !a.source) throw new Error('asset_create 需要 source（own_finished 或 authorized_grant）')
+      const body = {}
+      if (a.title) body.title = a.title
+      if (a.source) body.source = a.source
+      if (a.authorizationStatus) body.authorizationStatus = a.authorizationStatus
+      if (a.soyoungSlug) body.soyoungSlug = a.soyoungSlug
+      if (a.filePath) body.filePath = a.filePath
+      if (a.fileName) body.fileName = a.fileName
+      if (a.notes) body.notes = a.notes
+      if (a.tags) body.tags = a.tags.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean)
+      if (a.action === 'asset_create') {
+        return truncate(JSON.stringify(await api('POST', '/assets', body), null, 2))
+      }
+      const id = assetUuid(a.id)
+      return truncate(JSON.stringify(await api('PATCH', `/assets/${id}`, body), null, 2))
+    }
+    if (a.action !== 'clone_plan') throw new Error(`不支持的操作 ${a.action}`)
+    let assetIds
+    if (a.assetIds) {
+      assetIds = a.assetIds.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean).map(item => assetUuid(item))
+      if (assetIds.length > 5) throw new Error('assetIds 最多 5 个')
+    }
     return truncate(JSON.stringify(await api('POST', '/studio/clone-plan', {
       ...(a.workId ? { workId: a.workId } : {}),
       ...(a.soyoungSlug ? { soyoungSlug: a.soyoungSlug } : {}),
       ...(a.persona ? { persona: a.persona } : {}),
+      ...(assetIds ? { assetIds } : {}),
     }), null, 2))
   }),
 ]

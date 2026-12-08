@@ -53,7 +53,7 @@ function reportError(error) {
 function showVersionBanner(detail) { $('version-detail').textContent = detail; $('version-banner').hidden = false }
 const outdatedText = version => `管道服务仍是 ${version || '旧版本'}，缺少 AI 拆解、素材下载、医美词库等接口，相关页面会提示接口不存在。请重启管道服务（桌面端可重启应用），再点「已重启，重新检测」。`
 // 404 按业务码给出可执行的下一步；not_found 表示管道进程早于当前代码启动。
-const missingText = { work_not_found: '作品不存在或已删除。', job_not_found: '任务不存在或已删除。', report_not_found: '这份快照不存在或已被删除。', comment_not_found: '评论记录不存在或已删除。', download_not_found: '下载任务不存在或已删除。', blueprint_not_found: '拆解记录不存在或已删除。', writeback_not_found: '回传记录不存在或已删除。' }
+const missingText = { work_not_found: '作品不存在或已删除。', job_not_found: '任务不存在或已删除。', report_not_found: '这份快照不存在或已被删除。', comment_not_found: '评论记录不存在或已删除。', download_not_found: '下载任务不存在或已删除。', blueprint_not_found: '拆解记录不存在或已删除。', writeback_not_found: '回传记录不存在或已删除。', asset_not_found: '素材不存在，下载任务不能当作素材库条目。' }
 function failureText(result, code, status) {
   if (code === 'global_collection_paused') return '平台采集仍暂停：请先在采集器完成人工登录或验证，再解除全局暂停，然后恢复此任务。'
   if (code === 'not_found') return result.message || '管道服务未提供该接口：管道进程版本过旧，请重启管道服务后重试。'

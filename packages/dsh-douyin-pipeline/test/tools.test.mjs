@@ -181,6 +181,41 @@ test('task control tool sends exact empty JSON requests and cannot clear global 
   assert.equal(calls.length,4)
 })
 
+test('asset library tool only sends owned-asset fields and refuses download-shaped ids before network', async t => {
+  const blocked = await fakeFetch(t)
+  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'asset_create', title: '别人的成片', source: 'download' }))
+  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'asset_create', title: '本院成片', source: 'own_finished', downloadId: 'x' }))
+  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'clone_plan', assetIds: 'not-a-uuid' }))
+  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'asset_update', id: 'download-1', authorizationStatus: 'authorized' }))
+  assert.equal(blocked.length, 0)
+
+  environment(t, 'PIPELINE_BASE_URL', 'http://127.0.0.1:4770')
+  const calls = await fakeFetch(t)
+  await byName.douyin_med_studio.execute({
+    action: 'asset_create',
+    title: '本院热玛吉面诊成片',
+    source: 'own_finished',
+    authorizationStatus: 'authorized',
+    soyoungSlug: 'thermage-flx',
+    filePath: '/library/own-thermage.mp4',
+    tags: '口播,面诊',
+  })
+  assert.equal(calls[0].options.method, 'POST')
+  assert.equal(calls[0].url, 'http://127.0.0.1:4770/assets')
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    title: '本院热玛吉面诊成片',
+    source: 'own_finished',
+    authorizationStatus: 'authorized',
+    soyoungSlug: 'thermage-flx',
+    filePath: '/library/own-thermage.mp4',
+    tags: ['口播', '面诊'],
+  })
+  const assetId = '11111111-1111-1111-1111-111111111111'
+  await byName.douyin_med_studio.execute({ action: 'clone_plan', persona: 'doctor_ip', soyoungSlug: 'thermage-flx', assetIds: assetId })
+  assert.deepEqual(JSON.parse(calls[1].options.body), { persona: 'doctor_ip', soyoungSlug: 'thermage-flx', assetIds: [assetId] })
+  assert.match(calls[1].url, /\/studio\/clone-plan$/)
+})
+
 test('task control propagates global collection pause without a second request',async t=>{
   environment(t,'PIPELINE_BASE_URL','http://127.0.0.1:4770')
   const calls=await fakeFetch(t,()=>new Response('{"error":"global_collection_paused","message":"平台采集暂停"}',{status:409}))
