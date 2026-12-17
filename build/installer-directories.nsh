@@ -9,6 +9,11 @@ Var dshOldMoved
 Var dshNewMoved
 Var dshRenameRetries
 
+; NSIS 3.04 built-in RMDir rejects the \\?\ extended prefix, so use the plain path.
+!macro dshRemoveDirectory TARGET
+  RMDir /r "${TARGET}"
+!macroend
+
 ; Retry brief sharing/locking races before presenting the existing recovery dialog.
 ; The caller resets the budget on each explicit user Retry.
 !macro dshRenameWithRetry SOURCE DESTINATION
@@ -93,7 +98,7 @@ FunctionEnd
 Function dshRollbackDirectories
   SetOutPath $PLUGINSDIR
   ${If} $dshNewMoved == "1"
-    RMDir /r "\\?\$dshFinalDirectory"
+    !insertmacro dshRemoveDirectory "$dshFinalDirectory"
     StrCpy $dshNewMoved ""
   ${EndIf}
   ${If} $dshOldMoved == "1"
@@ -106,7 +111,7 @@ Function dshRollbackDirectories
     StrCpy $dshOldMoved ""
   ${EndIf}
   ${If} $dshNewDirectory != ""
-    RMDir /r "\\?\$dshNewDirectory"
+    !insertmacro dshRemoveDirectory "$dshNewDirectory"
   ${EndIf}
   StrCpy $INSTDIR $dshFinalDirectory
 FunctionEnd
@@ -128,19 +133,20 @@ Function dshPromoteDirectories
   ${Else}
     ; 目标目录可能只剩子目录/隐藏文件：非递归 RMDir 会失败并留下目录，
     ; 随后的 Rename 就会报 Windows 错误码 80（文件已存在）。
-    RMDir /r "\\?\$dshFinalDirectory"
+    !insertmacro dshRemoveDirectory "$dshFinalDirectory"
   ${EndIf}
   dsh_promote_retry:
   !insertmacro dshRenameWithRetry $dshNewDirectory $dshFinalDirectory
   ${If} ${Errors}
     ; 备份之后正式目录被重新创建（自动启动、残留进程等）时，错误码通常是 80/183。
     ; 清理目标后重试一次，避免用户反复点“重试”仍卡在 80。
-    RMDir /r "\\?\$dshFinalDirectory"
+    !insertmacro dshRemoveDirectory "$dshFinalDirectory"
     Sleep 300
     ClearErrors
     Rename "$dshNewDirectory" "$dshFinalDirectory"
     ${If} ${Errors}
       System::Call 'kernel32::GetLastError() i .R2'
+      SetErrors
     ${EndIf}
   ${EndIf}
   ${If} ${Errors}
@@ -157,7 +163,9 @@ FunctionEnd
 !macro dshFinishDirectories
   StrCpy $dshNewMoved ""
   ${If} $dshOldMoved == "1"
-    RMDir /r "\\?\$dshOldDirectory"
+    !insertmacro dshRemoveDirectory "$dshOldDirectory"
     StrCpy $dshOldMoved ""
   ${EndIf}
+  StrCpy $dshNewDirectory ""
+  StrCpy $dshFinalDirectory ""
 !macroend

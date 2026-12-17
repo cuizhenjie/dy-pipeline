@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { UpdateStatus } from '../src/shared/contracts'
+import { PRODUCT_NAME } from '../src/shared/product-brand'
 import {
   isUpdateDismissed,
   rollbackReleases,
@@ -81,7 +82,7 @@ describe('accepting an update is what starts the download', () => {
       manual: false
     }
     expect(updateMessage(available, 'zh')).toBe('发现新版本 0.4.4，是否更新？')
-    expect(updateMessage(available, 'en')).toBe('DSH Desktop 0.4.4 is available. Update now?')
+    expect(updateMessage(available, 'en')).toBe(`${PRODUCT_NAME} 0.4.4 is available. Update now?`)
   })
 })
 

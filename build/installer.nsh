@@ -1,7 +1,7 @@
 ; 覆盖安装前强制结束旧进程（含 Helper/Node 子进程）。
-; 若旧 3COOL.exe 仍占用安装目录，electron-builder 移动新版本时会报 Windows 错误码 80。
+; 若旧程序仍占用安装目录，electron-builder 移动新版本时会报 Windows 错误码 80。
 !macro customInit
-  nsExec::Exec 'taskkill /IM "${APP_FILENAME}.exe" /F /T'
+  nsExec::Exec 'taskkill /IM "${APP_EXECUTABLE_FILENAME}" /F /T'
   Pop $0
 !macroend
 
@@ -100,7 +100,7 @@
       ; CHECK_APP_RUNNING force-kills the previous process, so will-quit never
       ; clears the session marker. Same-version overwrite would otherwise look
       ; like an unclean-exit. Delete is a no-op when the file is absent.
-      Delete "$APPDATA\dsh-desktop\desktop-service\session.json"
+      Delete "$APPDATA\3cool-desktop\desktop-service\session.json"
     !macroend
   !endif
 !endif

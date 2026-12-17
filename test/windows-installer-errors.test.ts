@@ -26,6 +26,13 @@ describe('Windows installation error dialogs', () => {
     expect(source).toContain('!insertmacro dshRenameWithRetry $dshFinalDirectory $dshOldDirectory')
     expect(source).toContain('!insertmacro dshRenameWithRetry $dshNewDirectory $dshFinalDirectory')
     expect(source).toContain('Call dshRollbackDirectories')
+    // NSIS 3.04 built-in RMDir /r rejects the \\?\ extended prefix.
+    expect(source).not.toContain('RMDir /r "\\\\?\\')
+    expect(source).toContain('!macro dshRemoveDirectory TARGET')
+    // Keep error flag set after GetLastError() inside the promotion fallback branch.
+    expect(source).toMatch(/System::Call 'kernel32::GetLastError\(\) i \.R2'\s+SetErrors/)
+    // Clear staging/final handles once promoted so .onGUIEnd becomes a no-op.
+    expect(source).toMatch(/!macro dshFinishDirectories[\s\S]*StrCpy \$dshNewDirectory ""[\s\S]*StrCpy \$dshFinalDirectory ""/)
   })
 
   it.skipIf(!compiler && process.env.DSH_TEST_NSIS !== '1')('compiles the real installer includes and preserves old files on silent failure', async () => {

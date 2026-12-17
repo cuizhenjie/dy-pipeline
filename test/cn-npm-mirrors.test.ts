@@ -81,7 +81,7 @@ describe('China npm mirrors for 3COOL Windows packaging', () => {
     )
   })
 
-  it('enables the mirror for 3COOL Windows pushes and workflow_dispatch by default', async () => {
+  it('enables the mirror for manual 3COOL Windows builds by default', async () => {
     const workflow = await readFile(
       path.join(projectRoot, '.github', 'workflows', 'package-3cool-windows.yml'),
       'utf8'
@@ -92,13 +92,16 @@ describe('China npm mirrors for 3COOL Windows packaging', () => {
 
     expect(workflow).toContain('use_cn_mirror:')
     expect(workflow).toContain('default: true')
-    expect(workflow).toMatch(/EVENT_NAME: \$\{\{ github\.event_name \}\}/)
+    // Auto-pushing this workflow overwrote release installers, so it is manual-only.
+    expect(workflow).not.toMatch(/^\s{2}push:/m)
+    expect(workflow).toContain('USE_CN_MIRROR: ${{ inputs.use_cn_mirror }}')
     expect(workflow).toContain('windows-2022 is outside mainland China')
     expect(mirrorAt).toBeGreaterThan(-1)
     expect(installAt).toBeGreaterThan(mirrorAt)
     expect(packageAt).toBeGreaterThan(installAt)
     expect(workflow).toContain('run: npm run package:win:3cool')
     expect(workflow).not.toContain('package:win:3cool:cn')
+    expect(workflow).toContain('dist-3cool/3cool-win-*.zip')
   })
 
   it('leaves the tag release workflow and platform deploy on the default registry', async () => {

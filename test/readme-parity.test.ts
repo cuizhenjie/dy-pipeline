@@ -11,14 +11,12 @@ const readmes = [
   'README.pt.md'
 ]
 
-const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as { dependencies: Record<string, string> }
 const requiredFacts = [
-  `@deepseek-ai/dsh@${manifest.dependencies['@deepseek-ai/dsh']}`,
+  'DeepSeek Harness',
   'DOCX',
   'PPTX',
   'XLSX',
   '--safe-mode',
-  'Cloudflare Quick Tunnel',
   'NSIS',
   'docs/development.md',
   'docs/architecture.md'

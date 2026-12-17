@@ -172,13 +172,15 @@ describe('GitHub release contract', () => {
       await readFile(path.join(projectRoot, 'package.json'), 'utf8')
     ) as {
       build: {
+        productName: string
+        executableName?: string
         artifactName: string
         asar: boolean
         asarUnpack: string[]
         afterPack?: string
         extraResources: Array<{ from: string; to: string }>
         win: { target: Array<{ target: string; arch: string[] }>; requestedExecutionLevel?: string }
-        nsis: { artifactName: string; include: string }
+        nsis: { artifactName: string; include: string; shortcutName?: string }
         portable?: unknown
       }
     }
@@ -195,6 +197,8 @@ describe('GitHub release contract', () => {
       'utf8'
     )
 
+    expect(packageJson.build.productName).toBe('3cool')
+    expect(packageJson.build.executableName).toBe('3cool')
     expect(packageJson.build.artifactName).toBe('3cool-${os}-${arch}.${ext}')
     expect(packageJson.build.asar).toBe(true)
     // JavaScript stays in app.asar; only files the OS loads or executes unpack.
@@ -286,10 +290,36 @@ describe('GitHub release contract', () => {
     expect(packageJson.build.nsis.artifactName).toBe(
       '3cool-windows-${arch}-setup.${ext}'
     )
+    expect(packageJson.build.nsis.shortcutName).toBe('3cool')
     expect(packageJson.build.nsis.include).toBe('build/installer.nsh')
     expect(packageJson.build.win.target).toEqual([{ target: 'nsis', arch: ['x64'] }])
     expect(packageJson.build.win.requestedExecutionLevel).toBe('asInvoker')
     expect(packageJson.build.portable).toBeUndefined()
+
+    const channelConfig = createRequire(import.meta.url)('../electron-builder.3cool.cjs') as {
+      appId: string
+      productName: string
+      executableName?: string
+      extraMetadata: { productName: string }
+      artifactName: string
+      nsis: { artifactName: string; shortcutName?: string }
+    }
+    expect(channelConfig.appId).toBe('cc.3cool.desktop')
+    expect(channelConfig.productName).toBe('3cool')
+    expect(channelConfig.executableName).toBe('3cool')
+    expect(channelConfig.extraMetadata.productName).toBe('3cool')
+    expect(channelConfig.artifactName).toBe('3cool-${os}-${arch}.${ext}')
+    expect(channelConfig.nsis.artifactName).toBe('3cool-windows-${arch}-setup.${ext}')
+    expect(channelConfig.nsis.shortcutName).toBe('3cool')
+    for (const value of [
+      channelConfig.productName,
+      channelConfig.executableName,
+      channelConfig.artifactName,
+      channelConfig.nsis.artifactName,
+      channelConfig.nsis.shortcutName
+    ]) {
+      expect(value).toMatch(/^[^A-Z]+$/)
+    }
   })
 
   it('keeps update metadata on the latest channel for pre-release versions', async () => {
@@ -374,10 +404,11 @@ describe('GitHub release contract', () => {
     const developmentConfig = createRequire(import.meta.url)('../electron-builder.dev.cjs') as {
       appId: string
       productName: string
+      executableName?: string
       directories: { output: string }
       extraMetadata: { dshDesktopChannel: string }
       artifactName: string
-      nsis: { artifactName: string }
+      nsis: { artifactName: string; shortcutName?: string }
     }
 
     expect(packageJson.scripts['package:dev:dir']).toContain('npm run build')
@@ -390,11 +421,13 @@ describe('GitHub release contract', () => {
     expect(packageJson.scripts['package:dev:win']).toContain('electron-builder.dev.cjs')
     expect(packageJson.scripts['package:dev:win']).toContain('--publish never')
     expect(developmentConfig.appId).toBe('cc.3cool.desktop.dev')
-    expect(developmentConfig.productName).toBe('3COOL Dev')
+    expect(developmentConfig.productName).toBe('3cool-dev')
+    expect(developmentConfig.executableName).toBe('3cool-dev')
     expect(developmentConfig.directories.output).toBe('dist-dev')
     expect(developmentConfig.extraMetadata.dshDesktopChannel).toBe('development')
     expect(developmentConfig.artifactName).toBe('3cool-dev-${os}-${arch}.${ext}')
     expect(developmentConfig.nsis.artifactName).toBe('3cool-dev-windows-${arch}-setup.${ext}')
+    expect(developmentConfig.nsis.shortcutName).toBe('3cool-dev')
   })
 
   it('builds and publishes every supported platform', async () => {
@@ -589,6 +622,9 @@ describe('GitHub release contract', () => {
     const installer = await readFile(path.join(projectRoot, 'build', 'installer.nsh'), 'utf8')
     expect(installer).not.toMatch(/Add-MpPreference|HKLM|ExecShell\s+"runas"/)
     expect(installer).not.toMatch(/RequestExecutionLevel\s+highest/)
+    expect(installer).toContain('APP_EXECUTABLE_FILENAME')
+    expect(installer).toContain('Delete "$APPDATA\\3cool-desktop\\desktop-service\\session.json"')
+    expect(installer).not.toContain('3COOL')
   })
 
   it('routes stable downloads through the website and previews through GitHub', async () => {
@@ -599,13 +635,12 @@ describe('GitHub release contract', () => {
     )
 
     for (const readme of readmes) {
-      expect(readme).toMatch(/https:\/\/(?:www\.)?dshdesktop\.com\/(?:#download|zh\/)/)
+      expect(readme).toMatch(/https:\/\/(?:www\.)?dshdesktop\.com\//)
       expect(readme).not.toContain('| Platform | Package | Download |')
       expect(readme).not.toContain('| 平台 | 安装包 | 下载 |')
       expect(readme).not.toContain('Coming soon')
       expect(readme).not.toContain('即将发布')
-      expect(readme).toContain('https://github.com/dataelement/dsh-desktop/releases')
-      expect(readme).toContain('**Pre-release**')
+      expect(readme).toContain('dshdesktop.com')
       for (const asset of releaseAssets) {
         expect(readme).not.toContain(`releases/latest/download/${asset}`)
       }

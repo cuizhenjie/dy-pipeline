@@ -28,6 +28,7 @@ describe('pinned NSIS directory transaction', () => {
       .toBeLessThan(adapted.indexOf('!insertmacro CHECK_APP_RUNNING'))
     expect(adapted.indexOf('Call dshPromoteDirectories'))
       .toBeLessThan(adapted.indexOf('!insertmacro registryAddInstallInfo'))
+    expect(adapted).not.toContain('SetOutPath $INSTDIR\n')
     expect(adapted).toContain('!macroundef uninstallOldVersion')
     expect(adapted).not.toContain('Call uninstallOldVersion')
     expect(adapted).not.toContain('!insertmacro installApplicationFiles\n!insertmacro registryAddInstallInfo')
@@ -41,5 +42,31 @@ describe('pinned NSIS directory transaction', () => {
   it('rejects a changed electron-builder template', () => {
     expect(() => directoryInstallSection('!include installer.nsh'))
       .toThrow('electron-builder NSIS template changed')
+  })
+
+  it('uses native Nsis7z extraction without directory staging for 3cool builds', async () => {
+    const channelConfig = require('../electron-builder.3cool.cjs') as {
+      nsis: { include?: string; artifactName?: string }
+      win: { artifactName?: string; target?: Array<{ target: string; arch: string[] }> }
+    }
+    expect(channelConfig.nsis.include).toBe('build/installer-3cool.nsh')
+    expect(channelConfig.nsis.artifactName).toBe('3cool-windows-${arch}-setup.${ext}')
+    expect(channelConfig.win.artifactName).toBe('3cool-win-${arch}.${ext}')
+    expect(channelConfig.win.target).toEqual(expect.arrayContaining([
+      { target: 'nsis', arch: ['x64'] },
+      { target: 'zip', arch: ['x64'] }
+    ]))
+
+    const installerScript = await readFile(join(process.cwd(), 'build', 'installer-3cool.nsh'), 'utf8')
+    expect(installerScript).not.toContain('installer-directories.nsh')
+    expect(installerScript).not.toContain('dsh-7za.exe')
+    expect(installerScript).not.toContain('dshStageApplication')
+    expect(installerScript).toContain('APP_EXECUTABLE_FILENAME')
+    expect(installerScript).toContain('icacls')
+    expect(installerScript).toContain('3cool-desktop\\desktop-service\\session.json')
+
+    const winScript = await readFile(join(process.cwd(), 'scripts', 'electron-builder-windows.mjs'), 'utf8')
+    expect(winScript).toContain('electron-builder\\.3cool\\.cjs')
+    expect(winScript).toContain('ELECTRON_BUILDER_7Z_FILTER')
   })
 })
