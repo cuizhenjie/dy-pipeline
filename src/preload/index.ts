@@ -530,7 +530,8 @@ contextBridge.exposeInMainWorld(
     // 工作台是同源 iframe，能读到父窗口上的这个对象：只暴露只读状态。
     // start/stop/setEnabled 会改变进程生命周期，不能放在共享桥上。
     backend: Object.freeze({
-      status: (): Promise<unknown> => ipcRenderer.invoke('backend:status')
+      status: (): Promise<unknown> => ipcRenderer.invoke('backend:status'),
+      doctor: (): Promise<unknown> => ipcRenderer.invoke('backend:doctor')
     }),
     // 写操作令牌：主进程每次启动生成，插件宿主经 env 校验同一个值（见 workbench-token.ts）。
     workbenchWriteToken: (): Promise<string> => ipcRenderer.invoke('workbench:write-token'),

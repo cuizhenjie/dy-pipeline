@@ -2,6 +2,8 @@ import { app, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { type ChildProcess } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { BackendSupervisor, type SupervisorSnapshot } from './backend-supervisor'
+import { inspectBackendEnvironment, type BackendDoctorReport } from './backend-diagnostics'
 import {
   backendNodeExecutable,
   choosePipelinePort,
@@ -40,6 +42,7 @@ export interface BackendStatus {
   pipeline: { managed: boolean; healthy: boolean; version?: string; upToDate: boolean; port: number }
   collector: { configured: boolean; healthy: boolean; url: string; managedBy: 'pipeline' }
   redfoxConfigured: boolean
+  supervisor: SupervisorSnapshot
   lastError?: string
 }
 
@@ -90,8 +93,10 @@ class BackendService {
   private timer?: NodeJS.Timeout
   private ipcInstalled = false
   private lastError?: string
-  private lastSpawnAttemptAt = 0
-  private restartBackoffMs = RESTART_MIN_GAP_MS
+  private supervisor = new BackendSupervisor({
+    backoffMinMs: RESTART_MIN_GAP_MS,
+    backoffMaxMs: RESTART_MAX_GAP_MS
+  })
   private bundledVersionCache?: string
 
   private get resourcesRoot(): string {
@@ -146,6 +151,10 @@ class BackendService {
       guardBackendIpc(event)
       return this.status()
     })
+    ipcMain.handle('backend:doctor', (event) => {
+      guardBackendIpc(event)
+      return this.doctor()
+    })
     ipcMain.handle('backend:start', (event) => {
       guardBackendIpc(event)
       return this.setEnabled(true)
@@ -195,6 +204,7 @@ class BackendService {
   async start(): Promise<BackendStatus> {
     this.installIpc()
     this.settings = this.loadSettings()
+    this.supervisor.reset()
     if (!this.settings.enabled) return this.status()
 
     // 端口决定的「唯一权威」：prepare/adopt/spawn 任一出口都结算；resolvePort 等它，
@@ -228,6 +238,7 @@ class BackendService {
     }
 
     if (plan === 'spawn') await this.spawnPipeline()
+    this.supervisor.noteStarted()
     this.beginPolling()
     return this.status()
   }
@@ -237,6 +248,7 @@ class BackendService {
       clearInterval(this.timer)
       this.timer = undefined
     }
+    this.supervisor.reset()
     const pid = this.livePipelinePid()
     this.pipelineChild = undefined
     this.adoptedPid = undefined
@@ -268,8 +280,38 @@ class BackendService {
         managedBy: 'pipeline'
       },
       redfoxConfigured: Boolean((process.env.REDFOX_API_KEY || this.settings.redfoxApiKey || '').trim()),
+      supervisor: this.supervisor.snapshot(),
       lastError: this.lastError
     }
+  }
+
+  async doctor(): Promise<BackendDoctorReport> {
+    this.settings = this.loadSettings()
+    let pipelineNode: string | undefined
+    try {
+      pipelineNode = this.pipelineNodeExecutable()
+    } catch {
+      pipelineNode = undefined
+    }
+    const report = inspectBackendEnvironment({
+      resourcesRoot: this.resourcesRoot,
+      runtimeRoot: this.runtimeRoot,
+      runtimePipeline: this.runtimePipeline,
+      configPath: this.configPath,
+      dataDir: this.dataDir,
+      port: this.pipelinePort,
+      pipelineNode
+    })
+    const probe = await this.probePipeline()
+    report.checks.push({
+      id: 'pipeline',
+      label: '管道健康检查',
+      ok: probe.ok,
+      detail: probe.ok ? `运行中 · v${probe.version ?? '未知'}` : '当前没有健康响应',
+      ...(probe.ok ? {} : { hint: '可稍后重试、保存设置重新拉起，或查看上方检查项' })
+    })
+    const environmentOk = report.checks.filter(check => check.id !== 'port' && check.id !== 'pipeline').every(check => check.ok)
+    return { ...report, ok: environmentOk }
   }
 
   private async configure(rawPatch: unknown): Promise<BackendStatus> {
@@ -356,7 +398,13 @@ class BackendService {
       rmSync(targetRuntime, { recursive: true, force: true })
       if (existsSync(sourceRuntime)) cpSync(sourceRuntime, targetRuntime, { recursive: true })
 
+      this.syncBundledDdr()
       writeFileSync(join(this.runtimeRoot, 'manifest.json'), JSON.stringify(sourceManifest ?? {}, null, 2))
+    } else if (
+      existsSync(join(this.resourcesRoot, 'ddr', 'collector', 'server.mjs')) &&
+      !existsSync(join(this.runtimeRoot, 'ddr', 'collector', 'server.mjs'))
+    ) {
+      this.syncBundledDdr()
     }
 
     if (process.platform === 'win32' && !existsSync(join(this.runtimeRoot, 'runtime', 'node.exe'))) {
@@ -365,6 +413,21 @@ class BackendService {
 
     mkdirSync(this.dataDir, { recursive: true })
     this.ensureConfig(this.settings.pipelinePort)
+  }
+
+  // 只替换内置 DDR 代码与依赖，保留 .local-data 中的账号登录态和缓存数据。
+  private syncBundledDdr(): void {
+    const sourceDdr = join(this.resourcesRoot, 'ddr')
+    if (!existsSync(join(sourceDdr, 'collector', 'server.mjs'))) return
+    const targetDdr = join(this.runtimeRoot, 'ddr')
+    mkdirSync(targetDdr, { recursive: true })
+    for (const entry of ['collector', 'desktop', 'extension', 'node_modules', 'package.json']) {
+      const from = join(sourceDdr, entry)
+      if (!existsSync(from)) continue
+      const to = join(targetDdr, entry)
+      rmSync(to, { recursive: true, force: true })
+      cpSync(from, to, { recursive: true })
+    }
   }
 
   private ensureConfig(port: number): void {
@@ -527,7 +590,7 @@ class BackendService {
     return this.publishedPort
   }
 
-  // Windows 必须用随包分发的独立 node.exe：复用 3COOL.exe 会锁住安装目录，
+  // Windows 必须用随包分发的独立 node.exe：复用 3cool.exe 会锁住安装目录，
   // 导致覆盖安装/自动更新报 Windows 错误码 80。macOS 仍用 Electron Helper。
   private pipelineNodeExecutable(): string {
     if (process.platform === 'win32') {
@@ -595,7 +658,6 @@ class BackendService {
       return
     }
     this.pipelineChild = child
-    this.lastSpawnAttemptAt = Date.now()
     if (child.pid) this.writeProcessesFile(child.pid, entry, chosen)
     this.lastError = undefined
     console.log('[backend] 已启动 pipeline', entry)
@@ -609,22 +671,36 @@ class BackendService {
     this.timer.unref()
   }
 
-  // 10 秒轮询：健康探针 + 版本握手；不健康且没有存活子进程时按退避重启管道。
+  // 10 秒轮询交给监督状态机：连续失败 → 退避重启（5s→60s）→ 60 秒窗口熔断 exhausted。
+  // 没有存活子进程时单次失败即可按退避拉起；子进程卡死时连续 3 次探测失败才强制重启。
   private async pollTick(): Promise<void> {
     if (!this.settings.enabled) return
-    const probe = await this.probePipeline()
-    this.applyProbe(probe)
-    if (probe.ok || this.livePipelinePid() !== undefined) {
-      this.restartBackoffMs = RESTART_MIN_GAP_MS
-      return
+    const action = await this.supervisor.tick({
+      probe: async () => {
+        const probe = await this.probePipeline()
+        this.applyProbe(probe)
+        return probe.ok
+      },
+      missThreshold: this.livePipelinePid() === undefined ? 1 : undefined,
+      restart: () => this.restartPipeline()
+    })
+    if (action === 'restart') {
+      console.warn('[backend] 管道不可达，监督器已按退避重新拉起')
+    } else if (action === 'exhausted') {
+      this.lastError = this.supervisor.snapshot().lastError
+      console.warn('[backend]', this.lastError)
     }
-    // 端口无健康响应且无存活子进程：按退避重新拉起（5s → 10s → … → 60s）。
-    const earliest = this.lastSpawnAttemptAt + this.restartBackoffMs
-    if (Date.now() < earliest) return
-    this.lastSpawnAttemptAt = Date.now()
-    console.warn('[backend] 管道不可达，按退避重新拉起（本次间隔', Math.round(this.restartBackoffMs / 1000), '秒）')
-    this.restartBackoffMs = Math.min(this.restartBackoffMs * 2, RESTART_MAX_GAP_MS)
+  }
+
+  // 监督器触发的重启：先终止卡死的旧子进程/接管进程，再沿已公布端口重新拉起。
+  private async restartPipeline(): Promise<void> {
+    const pid = this.livePipelinePid()
+    this.pipelineChild = undefined
+    this.adoptedPid = undefined
+    if (pid !== undefined) await terminatePipelineProcess(pid)
+    this.removeProcessesFile()
     await this.spawnPipeline()
+    this.supervisor.noteStarted()
   }
 }
 

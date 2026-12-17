@@ -41,11 +41,11 @@ describe('douyin-pipeline self-contained backend and plugin integration', () => 
   })
 
   it('resolves macOS Electron Helper executable for node-mode child processes', () => {
-    const macMain = '/Applications/3COOL.app/Contents/MacOS/3COOL'
+    const macMain = '/Applications/3cool.app/Contents/MacOS/3cool'
     expect(electronNodeExecutable(macMain, 'darwin')).toBe(
-      '/Applications/3COOL.app/Contents/Frameworks/3COOL Helper.app/Contents/MacOS/3COOL Helper'
+      '/Applications/3cool.app/Contents/Frameworks/3cool Helper.app/Contents/MacOS/3cool Helper'
     )
-    const winMain = 'C:\\Program Files\\3COOL\\3COOL.exe'
+    const winMain = 'C:\\Program Files\\3cool\\3cool.exe'
     expect(electronNodeExecutable(winMain, 'win32')).toBe(winMain)
   })
 })
