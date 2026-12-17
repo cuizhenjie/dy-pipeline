@@ -5,7 +5,7 @@ async function readResponse(response) {
   let length = 0;
   for await (const chunk of response.body) {
     length += chunk.length;
-    if (length > 512 * 1024) throw modelError('模型响应过大，请检查管理设置中的模型。');
+    if (length > 512 * 1024) throw modelError('模型响应过大，请检查 DSH 全局模型设置（设置 → 模型）中的模型。');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -20,7 +20,7 @@ async function readJsonObject(response) {
   let length = 0;
   for await (const chunk of response.body) {
     length += chunk.length;
-    if (length > 512 * 1024) throw modelError('模型响应过大，请检查管理设置中的模型。');
+    if (length > 512 * 1024) throw modelError('模型响应过大，请检查 DSH 全局模型设置（设置 → 模型）中的模型。');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -50,7 +50,7 @@ export async function generateAnalysisComparison(llm, payload) {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw modelError('模型服务返回 HTTP ' + response.status + '，请检查管理设置中的地址、模型和密钥。');
+      throw modelError('模型服务返回 HTTP ' + response.status + '，请检查 DSH 全局模型设置（设置 → 模型）中的模型与密钥。');
     }
     const parsed = await readJsonObject(response);
     if (!parsed || typeof parsed !== 'object') throw modelError('模型返回的内容不是可用结论，请重试或更换模型。');
@@ -71,7 +71,7 @@ export async function generateAnalysisComparison(llm, payload) {
     };
   } catch (error) {
     if (error.code === 'llm_unavailable') throw error;
-    throw modelError('模型请求失败或返回了无效 JSON，请检查管理设置后重试。');
+    throw modelError('模型请求失败或返回了无效 JSON，请检查 DSH 全局模型设置（设置 → 模型）后重试。');
   }
 }
 
@@ -92,7 +92,7 @@ export async function generateStudioCopy(llm, { kind, context, rows }) {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw modelError('模型服务返回 HTTP ' + response.status + '，请检查管理设置中的地址、模型和密钥。');
+      throw modelError('模型服务返回 HTTP ' + response.status + '，请检查 DSH 全局模型设置（设置 → 模型）中的模型与密钥。');
     }
     const texts = await readResponse(response);
     if (!Array.isArray(texts) || texts.length !== rows.length || texts.some(text => typeof text !== 'string' || !text.trim() || text.length > maxLength)) {
@@ -101,6 +101,6 @@ export async function generateStudioCopy(llm, { kind, context, rows }) {
     return texts.map(text => text.trim());
   } catch (error) {
     if (error.code === 'llm_unavailable') throw error;
-    throw modelError('模型请求失败或返回了无效 JSON，请检查管理设置后重试。');
+    throw modelError('模型请求失败或返回了无效 JSON，请检查 DSH 全局模型设置（设置 → 模型）后重试。');
   }
 }

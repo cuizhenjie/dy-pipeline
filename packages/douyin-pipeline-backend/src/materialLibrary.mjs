@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
@@ -38,6 +39,16 @@ export function materialAvailable(row) {
   }
 }
 
+// 版本同时绑定文件与授权，避免同 ID 重下载后沿用旧窗口中的确认。
+// 未标注的旧下载与列表使用相同默认值。只把摘要交给浏览器。
+export function materialVersion(file, annotation = file) {
+  const snapshot = [
+    file.download_id, file.status, file.file_path, file.sha256, file.bytes, file.updated_at,
+    annotation.tags ?? '[]', annotation.rights ?? 'reference',
+  ];
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
 export function materialPage(db, { q = '', kind = 'all', status = 'all', limit, offset }) {
   if (q.length > 500 || !['all', 'video', 'image', 'audio', 'archive', 'other'].includes(kind)
     || !['all', 'completed', 'queued', 'running', 'failed'].includes(status)) {
@@ -45,25 +56,37 @@ export function materialPage(db, { q = '', kind = 'all', status = 'all', limit, 
   }
   const where = [], values = [];
   if (q.trim()) {
-    where.push("instr(lower(title || ' ' || author || ' ' || coalesce(file_name,'') || ' ' || coalesce(work_id,'') || ' ' || source_url), lower(?)) > 0");
+    where.push("instr(lower(title || ' ' || author || ' ' || coalesce(file_name,'') || ' ' || coalesce(work_id,'') || ' ' || source_url || ' ' || tags || ' ' || download_id), lower(?)) > 0");
     values.push(q.trim());
   }
   if (status !== 'all') { where.push('status = ?'); values.push(status); }
+  const countWhere = [...where], countValues = [...values];
   if (kind !== 'all') { where.push('kind = ?'); values.push(kind); }
   const classification = Array.from(mediaTypes, ([mime, type]) => `WHEN '${mime}' THEN '${type}'`).join(' ');
   const suffixes = Array.from(legacyExtensions, ([ext,mime]) => `WHEN lower(d.file_name) LIKE '%.${ext}' THEN '${mime}'`).join(' ');
   const normalized = "lower(trim(substr(coalesce(d.mime_type,''), 1, instr(coalesce(d.mime_type,'') || ';',';') - 1)))";
   const effectiveMime = `CASE WHEN ${normalized} IN ('','application/octet-stream') THEN (CASE ${suffixes} END) ELSE ${normalized} END`;
   const view = `FROM (SELECT d.*, coalesce(nullif(w.caption,''),nullif(d.file_name,''),d.work_id,'抖音素材') AS title,
-    coalesce(w.author_nickname,'') AS author, CASE ${effectiveMime} ${classification} ELSE 'other' END AS kind
-    FROM media_downloads d LEFT JOIN works w ON w.aweme_id=d.work_id) ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
-  const total = db.prepare('SELECT count(*) AS total ' + view).get(...values).total;
-  const items = db.prepare('SELECT download_id,work_id,source_url,channel,status,file_path,file_name,mime_type,bytes,error,created_at,updated_at,title,author,kind ' +
-    view + ' ORDER BY created_at DESC,download_id DESC LIMIT ? OFFSET ?').all(...values, limit, offset);
-  return { total, items: items.map(row => {
+    coalesce(w.author_nickname,'') AS author, w.duration_seconds AS duration_seconds,
+    w.play_count AS play_count, w.url AS work_url,
+    coalesce(m.tags,'[]') AS tags, coalesce(m.rights,'reference') AS rights,
+    CASE ${effectiveMime} ${classification} ELSE 'other' END AS kind
+    FROM media_downloads d LEFT JOIN works w ON w.aweme_id=d.work_id
+    LEFT JOIN creator_media m ON m.download_id=d.download_id)`;
+  const filteredView = `${view} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`;
+  const total = db.prepare('SELECT count(*) AS total ' + filteredView).get(...values).total;
+  const countSql = `SELECT kind, count(*) AS total ${view} ${countWhere.length ? 'WHERE ' + countWhere.join(' AND ') : ''} GROUP BY kind`;
+  const counts = { all: 0, video: 0, image: 0, audio: 0, archive: 0, other: 0 };
+  for (const entry of db.prepare(countSql).all(...countValues)) {
+    if (Object.hasOwn(counts, entry.kind)) counts[entry.kind] = entry.total;
+    counts.all += entry.total;
+  }
+  const items = db.prepare('SELECT download_id,work_id,source_url,channel,status,file_path,file_name,mime_type,bytes,sha256,error,created_at,updated_at,title,author,kind,duration_seconds,play_count,work_url,tags,rights ' +
+    filteredView + ' ORDER BY created_at DESC,download_id DESC LIMIT ? OFFSET ?').all(...values, limit, offset);
+  return { total, counts, items: items.map(row => {
     const available = materialAvailable(row);
-    const { file_path, ...publicRow } = row;
-    return { ...publicRow, available };
+    const { file_path, sha256, ...publicRow } = row;
+    return { ...publicRow, tags: JSON.parse(row.tags), available, metadataVersion: materialVersion(row) };
   }) };
 }
 

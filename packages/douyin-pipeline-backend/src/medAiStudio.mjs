@@ -1,5 +1,7 @@
 import { resolveCloneAssets } from './assetLibrary.mjs';
 import { generateStudioCopy } from './studioLlm.mjs';
+import { buildAnalysis } from './workAnalysisService.mjs';
+import { computeCutRhythm } from './videoWatchLite.mjs';
 
 // 发布门禁只看这三项是否已由运营人员填写。不按编号格式推断真伪，也不访问政府部门接口。
 const CREDENTIAL_FIELDS = [
@@ -116,9 +118,23 @@ const COMMENT_PAIN_BUCKETS = [
   { label: '副作用与馒化担忧', regex: /(馒化|僵硬|垮|凹陷|结节|吸收|反弹|副作用|溶)/u },
 ];
 
+const CLONE_BEATS = [
+  { key: 'hook', label: '01 · Hook 抓停', startSec: 0, endSec: 3 },
+  { key: 'problem', label: '02 · Problem 误区痛点', startSec: 3, endSec: 10 },
+  { key: 'solution', label: '03 · Solution 方案清单', startSec: 10, endSec: 25 },
+  { key: 'proof', label: '04 · Proof 客观边界', startSec: 25, endSec: 40 },
+  { key: 'cta', label: '05 · CTA 合规互动', startSec: 40, endSec: 48 },
+];
+
 function ratio(numerator, denominator) {
   if (numerator == null || denominator == null || denominator <= 0) return null;
   return Number((numerator / denominator).toFixed(4));
+}
+
+function safeJson(text) {
+  if (!text) return null;
+  if (typeof text === 'object') return text;
+  try { return JSON.parse(text); } catch { return null; }
 }
 
 function classifyHook(text) {
@@ -147,56 +163,6 @@ function summarizeCommentPains(comments) {
   return counts.filter(c => c.count > 0).sort((a, b) => b.count - a.count);
 }
 
-// 与 db.listWorks 的 engagement_desc 同一口径，避免雷达排序和作品库排序各算一套。
-const TOPIC_RADAR_SCAN_LIMIT = 1000;
-const TOPIC_RADAR_COMMENT_WORKS = 8;
-
-function engagementOf(work) {
-  const nonNegative = value => {
-    const n = Number(value);
-    return Number.isFinite(n) ? Math.max(0, n) : 0;
-  };
-  return {
-    score: nonNegative(work?.digg_count)
-      + nonNegative(work?.comment_count) * 2
-      + nonNegative(work?.collect_count) * 2
-      + nonNegative(work?.share_count) * 3,
-  };
-}
-
-function normalizeSlugList(value) {
-  if (Array.isArray(value)) return [...new Set(value.map(item => String(item || '').trim()).filter(Boolean))];
-  if (typeof value === 'string' && value.trim()) return [value.trim()];
-  return [];
-}
-
-function excerpt(text, max) {
-  const compact = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!compact) return '';
-  return compact.length > max ? `${compact.slice(0, max)}…` : compact;
-}
-
-// 只在词条名称/别名/品牌/搜索词真正出现在作品文案或关键词里时才关联项目。
-// 对不上就保持未关联，不能回退到词库第一条，否则空库或无关作品会被装成某个项目的热点。
-function matchLocalProject(work, items) {
-  const text = `${work?.caption || ''} ${(work?.keywords || []).join(' ')} ${work?.keyword || ''}`.toLowerCase();
-  let best = null;
-  let bestScore = 0;
-  for (const item of items || []) {
-    let score = 0;
-    const terms = [item.name, ...(item.aliases || []), ...(item.brands || []), ...(item.search_keywords || [])];
-    for (const term of terms) {
-      const needle = String(term || '').trim().toLowerCase();
-      if (needle.length >= 2 && text.includes(needle)) score += needle.length;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = item;
-    }
-  }
-  return bestScore > 0 ? best : null;
-}
-
 export class MedAiStudio {
   constructor({ db, soyoungService, config } = {}) {
     this.config = config;
@@ -204,8 +170,34 @@ export class MedAiStudio {
     this.soyoungService = soyoungService;
   }
 
-  #saveBlueprint(blueprint) {
-    const llm = this.config?.llm;
+  #latestCompletedBreakdown(workId) {
+    if (!workId || !this.db?.db) return null;
+    try {
+      const row = this.db.db
+        .prepare("SELECT id, title, report FROM video_breakdowns WHERE work_id=? AND status='completed' ORDER BY created_at DESC LIMIT 1")
+        .get(String(workId));
+      if (!row) return null;
+      return { id: row.id, title: row.title, report: safeJson(row.report) };
+    } catch {
+      return null;
+    }
+  }
+
+  #breakdownById(breakdownId) {
+    if (!breakdownId || !this.db?.db) return null;
+    try {
+      const row = this.db.db
+        .prepare("SELECT id, work_id, title, report FROM video_breakdowns WHERE id=? AND status='completed' LIMIT 1")
+        .get(String(breakdownId));
+      if (!row) return null;
+      return { id: row.id, workId: row.work_id, title: row.title, report: safeJson(row.report) };
+    } catch {
+      return null;
+    }
+  }
+
+  #saveBlueprint(blueprint, llmOverride = null) {
+    const llm = llmOverride ?? this.config?.llm;
     if (!llm?.enabled) return this.db.insertBlueprint(blueprint);
     return this.#generateBlueprint(blueprint, { ...llm });
   }
@@ -219,6 +211,13 @@ export class MedAiStudio {
     } else if (kind === 'hook_lab') {
       rows = payload.rewriteHooks;
       context = { caption: payload.workSummary.caption.slice(0, 1500), project: payload.matchedSoyoung?.name };
+    } else if (kind === 'benchmark_compare') {
+      rows = payload.cloneDirections.map(dir => dir.openingHook);
+      context = {
+        recommendedWorkId: payload.recommendedWorkId,
+        project: payload.targetProject?.name,
+        directions: payload.cloneDirections.map(d => ({ title: d.title, persona: d.personaLabel, techniques: d.techniques })),
+      };
     } else {
       rows = payload.shots.map(shot => shot.voiceover);
       context = { persona: payload.persona.label, project: payload.targetProject?.name, scenes: payload.shots.map(shot => shot.visual) };
@@ -227,14 +226,19 @@ export class MedAiStudio {
     const texts = await generateStudioCopy(llm, { kind, context, rows });
     let reviewedText;
     if (kind === 'topic_radar') {
-      payload.topics.forEach((topic, i) => { topic.hook3s = texts[i]; });
+      payload.topics.forEach((topic, i) => { topic.hook3s = this.checkCompliance(texts[i]).rewrittenText; });
       reviewedText = payload.topics.map(topic => topic.title + ' ' + topic.hook3s).join('\n');
     } else if (kind === 'hook_lab') {
-      payload.rewriteHooks = texts;
-      reviewedText = [payload.workSummary.caption, ...texts].join('\n');
+      payload.rewriteHooks = texts.map(t => this.checkCompliance(t).rewrittenText);
+      reviewedText = [payload.workSummary.caption, ...payload.rewriteHooks].join('\n');
+    } else if (kind === 'benchmark_compare') {
+      payload.cloneDirections.forEach((dir, i) => {
+        dir.openingHook = this.checkCompliance(texts[i]).rewrittenText;
+      });
+      reviewedText = payload.cloneDirections.map(d => `${d.title} ${d.openingHook} ${d.angle}`).join('\n');
     } else {
       payload.shots.forEach((shot, i) => { shot.voiceover = this.checkCompliance(texts[i]).rewrittenText; });
-      reviewedText = texts.join('\n');
+      reviewedText = payload.shots.map(s => s.voiceover).join('\n');
     }
     payload.compliance = this.checkCompliance(reviewedText);
     blueprint.compliance_status = payload.compliance.status;
@@ -271,7 +275,7 @@ export class MedAiStudio {
     };
   }
 
-  createHookLab({ workId = null, customCaption = '', soyoungSlug = null } = {}) {
+  createHookLab({ workId = null, customCaption = '', soyoungSlug = null } = {}, { llm = null } = {}) {
     const work = workId ? this.db.getWork(workId) : null;
     if (workId && !work) {
       throw Object.assign(new Error('作品不存在，无法拆解'), { status: 404, code: 'work_not_found' });
@@ -352,182 +356,371 @@ export class MedAiStudio {
       title: `Hook-Lab 拆解 · ${projectName}${work ? ` (#${work.aweme_id})` : ''}`,
       payload,
       compliance_status: compliance.status,
-    });
+    }, llm);
   }
 
-  async createTopicRadar({ category = 'all', soyoungSlugs = [], keyword = '', limit = 8 } = {}) {
-    const safeLimit = Math.max(1, Math.min(20, Number(limit) || 8));
-    const keywordFilter = String(keyword || '').trim();
-    const slugFilter = normalizeSlugList(soyoungSlugs);
-    const categoryFilter = category && category !== 'all' ? String(category) : '';
-    const libraryWorkCount = this.db.countWorks({});
-    const scanned = libraryWorkCount === 0 ? [] : this.db.listWorks({
-      ...(keywordFilter ? { keyword: keywordFilter } : {}),
+  createTopicRadar({ category = 'all', soyoungSlugs = [], keyword = '', limit = 8 } = {}, { llm = null } = {}) {
+    const safeLimit = Math.max(3, Math.min(20, Number(limit) || 8));
+    const items = soyoungSlugs?.length
+      ? soyoungSlugs.map(slug => this.db.getSoyoungItem(slug)).filter(Boolean)
+      : this.db.listSoyoungItems({ category, limit: 30 });
+    const hotWorks = this.db.listWorks({
+      ...(keyword ? { keyword } : {}),
       sort: 'engagement_desc',
-      limit: TOPIC_RADAR_SCAN_LIMIT,
-    });
-    const scopeLabel = slugFilter.length
-      ? `项目 ${slugFilter.join('、')}`
-      : (categoryFilter || (keywordFilter ? `关键词 ${keywordFilter}` : '全库'));
-    const filters = {
-      category: categoryFilter || 'all',
-      keyword: keywordFilter || null,
-      soyoungSlugs: slugFilter,
-      generatedCount: 0,
-    };
-    const ranking = {
-      basis: 'local_works_engagement',
-      formula: 'digg_count + comment_count * 2 + collect_count * 2 + share_count * 3',
-      scanLimit: TOPIC_RADAR_SCAN_LIMIT,
-    };
-
-    const persist = ({ status, reason, message, topics, compliance }) => this.#saveBlueprint({
-      kind: 'topic_radar',
-      soyoung_slug: topics[0]?.soyoungSlug ?? null,
-      title: topics.length
-        ? `医美热点选题雷达 · ${categoryFilter || (keywordFilter || '全库')} (${topics.length}条)`
-        : `医美热点选题雷达 · 本地作品不足（${scopeLabel}）`,
-      payload: {
-        status,
-        reason,
-        message,
-        source: 'local_works',
-        filters: { ...filters, generatedCount: topics.length },
-        referencedWorks: scanned.length,
-        libraryWorkCount,
-        topics,
-        ranking,
-        compliance,
-        publishGate: draftPublishGate(),
-      },
-      compliance_status: compliance.status,
+      limit: 30,
     });
 
-    if (libraryWorkCount === 0) {
-      return persist({
-        status: 'empty',
-        reason: 'empty_library',
-        message: '本地作品库还没有已采集作品，无法按互动排序选题。请先把作品采集进本地库，再生成选题雷达。',
-        topics: [],
-        compliance: this.checkCompliance(''),
-      });
-    }
-    if (!scanned.length) {
-      return persist({
-        status: 'insufficient',
-        reason: 'keyword_empty',
-        message: `关键词「${keywordFilter}」在本地作品库中没有对应作品，无法按互动排序选题。`,
-        topics: [],
-        compliance: this.checkCompliance(''),
-      });
-    }
-
-    const catalog = slugFilter.length
-      ? slugFilter.map(slug => this.db.getSoyoungItem(slug)).filter(Boolean)
-      : this.db.listSoyoungItems({ category: categoryFilter || 'all', limit: 200 });
-    const clusters = new Map();
-    for (const work of scanned) {
-      const project = matchLocalProject(work, catalog);
-      if ((categoryFilter || slugFilter.length) && !project) continue;
-      if (categoryFilter && project.category !== categoryFilter) continue;
-      const key = project
-        ? `project:${project.slug}`
-        : `keyword:${(work.keywords && work.keywords[0]) || work.keyword || 'unlinked'}`;
-      let cluster = clusters.get(key);
-      if (!cluster) {
-        cluster = { key, project, keyword: (work.keywords && work.keywords[0]) || work.keyword || null, works: [] };
-        clusters.set(key, cluster);
-      }
-      cluster.works.push(work);
-    }
-
-    if (!clusters.size) {
-      const target = slugFilter.length ? `所选项目（${slugFilter.join('、')}）` : `类目「${categoryFilter}」`;
-      return persist({
-        status: 'insufficient',
-        reason: 'project_sparse',
-        message: `${target}下没有已采集且能对上本地项目词条的作品，无法按互动排序选题。请先采集该项目的作品，或放宽筛选。`,
-        topics: [],
-        compliance: this.checkCompliance(''),
+    const topics = [];
+    for (let i = 0; i < safeLimit; i += 1) {
+      const item = items[i % Math.max(1, items.length)];
+      if (!item) break;
+      const pain = item.pain_points[i % Math.max(1, item.pain_points.length)] || '恢复期与避坑';
+      const benchmarkWork = hotWorks.find(w =>
+        String(w.caption || '').includes(item.name) || (w.keywords || []).some(k => k.includes(item.name))
+      ) || hotWorks[i % Math.max(1, hotWorks.length)] || null;
+      const hookStyles = [
+        `做「${item.name}」前先别急着交钱！这 3 类人做了大概率觉得不值`,
+        `实话实说：「${item.name}」的${pain}到底有多明显？一分钟讲清真实预期`,
+        `同样预算做「${item.category}」，${item.name}和同类项目到底怎么选才不踩雷？`,
+      ];
+      const title = `${item.name}｜${pain}深度避坑与适配人群指南`;
+      const hook3s = hookStyles[i % hookStyles.length];
+      const baseScore = benchmarkWork?.digg_count ? Math.min(98, 76 + Math.round(Math.log10(benchmarkWork.digg_count + 10) * 5)) : 82 - (i % 5);
+      topics.push({
+        rank: i + 1,
+        title,
+        category: item.category,
+        targetProject: item.name,
+        soyoungSlug: item.slug,
+        audiencePain: pain,
+        hook3s,
+        contentAngle: i % 2 === 0 ? '反常识避坑 + 正品/资质验真教学' : '真实恢复期时间线 + 面诊决策对照表',
+        potentialScore: baseScore,
+        benchmarkWorkId: benchmarkWork?.aweme_id ?? null,
+        benchmarkDigg: benchmarkWork?.digg_count ?? null,
+        ctaDesign: '引导评论区留言自身肤质/部位特征，做客观适配度科普回复（不承诺疗效）',
       });
     }
 
-    const ranked = [...clusters.values()]
-      .map(cluster => {
-        cluster.works.sort((a, b) => engagementOf(b).score - engagementOf(a).score || String(a.aweme_id).localeCompare(String(b.aweme_id)));
-        cluster.engagement = cluster.works.reduce((sum, work) => sum + engagementOf(work).score, 0);
-        return cluster;
-      })
-      .filter(cluster => cluster.engagement > 0)
-      .sort((a, b) => b.engagement - a.engagement || b.works.length - a.works.length || a.key.localeCompare(b.key))
-      .slice(0, safeLimit);
-
-    if (!ranked.length) {
-      return persist({
-        status: 'insufficient',
-        reason: 'engagement_sparse',
-        message: '本地作品库里还没有可用的互动数据（点赞、评论、收藏或分享），无法按热度排序选题。请先采集带互动量的作品。',
-        topics: [],
-        compliance: this.checkCompliance(''),
-      });
-    }
-
-    const topEngagement = ranked[0].engagement;
-    const topics = ranked.map((cluster, index) => {
-      const benchmark = cluster.works[0];
-      const comments = cluster.works.slice(0, TOPIC_RADAR_COMMENT_WORKS).flatMap(work => this.db.listComments(work.aweme_id));
-      const pains = summarizeCommentPains(comments);
-      const topPain = pains[0] || null;
-      const projectName = cluster.project?.name || cluster.keyword || '未关联项目';
-      const caption = String(benchmark.caption || '').trim();
-      const titleExcerpt = excerpt(caption, 36);
-      const hookPattern = classifyHook(caption);
-      return {
-        rank: index + 1,
-        title: titleExcerpt ? `${projectName} · ${titleExcerpt}` : `${projectName} · 作品 ${benchmark.aweme_id}`,
-        category: cluster.project?.category || '未关联项目',
-        targetProject: projectName,
-        soyoungSlug: cluster.project?.slug ?? null,
-        audiencePain: topPain ? topPain.label : '本地评论未形成可归类痛点',
-        audiencePainSamples: topPain ? topPain.samples : [],
-        commentPainCounts: pains.map(pain => ({ label: pain.label, count: pain.count })),
-        hook3s: excerpt(caption, 55) || '代表作没有文案，无法摘录开头',
-        hookType: hookPattern.type,
-        contentAngle: `按本地作品互动排序。代表作开头属于「${hookPattern.type}」，簇内 ${cluster.works.length} 条作品，互动分 ${cluster.engagement}。`,
-        potentialScore: Math.max(1, Math.round((cluster.engagement / topEngagement) * 100)),
-        engagementScore: cluster.engagement,
-        workCount: cluster.works.length,
-        benchmarkWorkId: benchmark.aweme_id,
-        benchmarkDigg: benchmark.digg_count ?? null,
-        supportingWorkIds: cluster.works.slice(0, 5).map(work => work.aweme_id),
-        commentSampleCount: comments.length,
-        ctaDesign: topPain
-          ? `本地评论里「${topPain.label}」出现 ${topPain.count} 次，可围绕该痛点做科普回复，不承诺疗效。`
-          : '本地评论样本不足或未命中已知痛点，先补充评论后再设计互动引导。',
-        source: 'local_works',
-      };
-    });
-    const compliance = this.checkCompliance(topics.map(topic => `${topic.title}\n${topic.hook3s}`).join('\n'));
-    return persist({
-      status: 'ready',
-      reason: null,
-      message: `已按本地作品库互动量排序 ${topics.length} 条选题。`,
+    const complianceText = topics.map(t => `${t.title} ${t.hook3s}`).join('\n');
+    const compliance = this.checkCompliance(complianceText);
+    const payload = {
+      filters: { category, keyword: keyword || null, generatedCount: topics.length },
+      referencedHotWorks: hotWorks.length,
       topics,
       compliance,
-    });
+      publishGate: draftPublishGate(),
+    };
+
+    return this.#saveBlueprint({
+      kind: 'topic_radar',
+      soyoung_slug: items[0]?.slug ?? null,
+      title: `医美热点选题雷达 · ${category === 'all' ? '全类目' : category} (${topics.length}条)`,
+      payload,
+      compliance_status: compliance.status,
+    }, llm);
   }
 
-  async createClonePlan({ workId = null, soyoungSlug = null, persona = 'doctor_ip', assetIds = [], sourceHookId = null, openingText = '' } = {}) {
+  async createBenchmarkCompare({ workIds = [], soyoungSlug = null, persona = 'doctor_ip' } = {}, { llm = null } = {}) {
+    const cleanIds = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(workIds) ? workIds : []) {
+      const id = String(raw || '').trim();
+      if (!id) continue;
+      if (!/^\d{5,30}$/.test(id)) {
+        throw Object.assign(new Error(`作品 ID 格式无效：${id}`), { status: 400, code: 'invalid_work_id' });
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        cleanIds.push(id);
+      }
+    }
+    if (cleanIds.length < 2) {
+      throw Object.assign(new Error('请至少选择 2 条作品进行多标杆对照'), { status: 400, code: 'benchmark_min_two_works' });
+    }
+    if (cleanIds.length > 5) {
+      throw Object.assign(new Error('单次多标杆对照最多支持 5 条作品'), { status: 400, code: 'benchmark_max_five_works' });
+    }
+
+    const items = [];
+    const allPains = new Map();
+
+    for (const workId of cleanIds) {
+      const work = this.db.getWork(workId);
+      if (!work) {
+        throw Object.assign(new Error(`作品不存在，无法对照：${workId}`), { status: 404, code: 'work_not_found' });
+      }
+      const comments = this.db.listComments(workId);
+      const latestBreakdown = this.#latestCompletedBreakdown(workId);
+      const report = latestBreakdown?.report || null;
+
+      let analysis = null;
+      if (this.db?.db) {
+        try {
+          analysis = await buildAnalysis(this.db.db, {
+            workId,
+            breakdownId: latestBreakdown?.id || '',
+            dataDir: this.config?.dataDir || '',
+            deep: false,
+          });
+        } catch {
+          analysis = null;
+        }
+      }
+
+      const likes = work.digg_count ?? null;
+      const collectRatio = ratio(work.collect_count, likes);
+      const commentRatio = ratio(work.comment_count, likes);
+      const shareRatio = ratio(work.share_count, likes);
+      const hook = classifyHook(work.caption);
+      const commentPains = summarizeCommentPains(comments);
+      for (const bucket of commentPains) {
+        allPains.set(bucket.label, (allPains.get(bucket.label) || 0) + bucket.count);
+      }
+
+      const matchedSoyoung = this.soyoungService.matchWork(work, soyoungSlug);
+      const captionCompliance = this.checkCompliance(work.caption || '');
+
+      let rhythm;
+      if (report?.shots?.length) {
+        const stats = computeCutRhythm(report.shots, report.duration);
+        rhythm = {
+          breakdownId: latestBreakdown.id,
+          engine: report.engine || 'watch-lite',
+          duration: report.duration ?? null,
+          shotCount: report.shots.length,
+          avgShotSeconds: stats.avgShotSeconds,
+          cutsPerMinute: stats.cutsPerMinute,
+          golden3sCuts: stats.golden3sCuts,
+          coverFrame: report.shots[0]?.frame || null,
+          hasVideoBreakdown: true,
+        };
+      } else {
+        rhythm = {
+          breakdownId: null,
+          engine: null,
+          duration: work.duration_seconds ?? null,
+          shotCount: null,
+          avgShotSeconds: null,
+          cutsPerMinute: null,
+          golden3sCuts: null,
+          coverFrame: null,
+          hasVideoBreakdown: false,
+        };
+      }
+
+      const viralScore = analysis?.viralRate?.score ?? null;
+      const diggScore = likes != null ? Math.min(28, Math.round(Math.log10(Math.max(1, likes) + 10) * 7)) : 10;
+      const collectBoost = collectRatio != null ? Math.min(24, Math.round(collectRatio * 60)) : 8;
+      const commentBoost = commentRatio != null ? Math.min(18, Math.round(commentRatio * 90)) : 6;
+      const viralPart = viralScore != null ? Math.round(viralScore * 0.25) : 14;
+      const painPart = Math.min(10, commentPains.length * 3);
+      const rhythmPart = rhythm.hasVideoBreakdown ? (rhythm.golden3sCuts >= 1 ? 8 : 5) : 2;
+      const benchmarkScore = Math.max(
+        12,
+        Math.min(98, diggScore + collectBoost + commentBoost + viralPart + painPart + rhythmPart - Math.round(captionCompliance.riskScore * 0.65)),
+      );
+
+      let verdictCode;
+      let verdict;
+      let swapReason;
+      if (captionCompliance.riskScore >= 44) {
+        verdictCode = 'avoid';
+        verdict = '不建议';
+        swapReason = `原片命中 ${captionCompliance.hits.length} 类医疗极限/疗效或导流风险词，直接沿用原结构易触发平台限流与合规风险。`;
+      } else if (benchmarkScore >= 68) {
+        verdictCode = 'worth';
+        verdict = '值得对标';
+        swapReason = '流量主要来自痛点前置钩子与清晰干货结构，套上本机构执业医生或顾问人设后仍能自然成立。';
+      } else {
+        verdictCode = 'reference';
+        verdict = '可以参考';
+        swapReason = '具备一定开场或切入点参考意义，但干货收藏或互动追问密度有限，建议与头部标杆混搭结构。';
+      }
+
+      const projectLabel = matchedSoyoung?.name || '医美抗衰/肤质项目';
+      const borrowStructure = [
+        `前 3 秒「${hook.type}」开场句式，直指求美顾虑`,
+        rhythm.avgShotSeconds ? `平均 ${rhythm.avgShotSeconds}s/镜切换节奏（前 3 秒 ${rhythm.golden3sCuts ?? 0} 次换镜）` : '「钩子 -> 误区 -> 清单 -> 互动CTA」四段口播推进',
+        commentPains[0] ? `顺接评论高频关心点「${commentPains[0].label}」做中段拆解` : '结尾采用问题征集型评论区 CTA',
+      ];
+      const replaceContent = [
+        `100% 替换为本账号实拍画面与「${projectLabel}」合规医学原理`,
+        '严禁搬运原片文案、数字案例对比图或第三方背书素材',
+        captionCompliance.hits.length ? `替换原片 ${captionCompliance.hits.length} 处高风险措辞，加入个体差异与合规验真说明` : '补充面诊适应症边界与恢复期客观提醒',
+      ];
+      const nonTransferable = [
+        work.author_nickname ? `原博主「${work.author_nickname}」既有主页信任背书` : '原账号既有粉丝基础与历史流量权重',
+        '原片特定素人案例条件、未经授权的人物肖像与环境物料',
+      ];
+
+      items.push({
+        aweme_id: work.aweme_id,
+        url: work.url,
+        caption: work.caption || '无文案',
+        author: work.author_nickname || work.douyin_id || '未知作者',
+        published_at: work.published_at || null,
+        stats: {
+          digg_count: work.digg_count ?? null,
+          comment_count: work.comment_count ?? null,
+          collect_count: work.collect_count ?? null,
+          share_count: work.share_count ?? null,
+          play_count: work.play_count ?? null,
+        },
+        ratios: { collectRatio, commentRatio, shareRatio },
+        viralRate: { score: viralScore, grade: analysis?.viralRate?.grade || '待评估' },
+        benchmarkScore,
+        verdict,
+        verdictCode,
+        protagonistSwap: { passed: verdictCode !== 'avoid', reason: swapReason },
+        hookType: hook.type,
+        openingText: String(work.caption || '').slice(0, 55),
+        rhythm,
+        analyzedComments: comments.length,
+        topPainBuckets: commentPains,
+        matchedSoyoung: matchedSoyoung ? { slug: matchedSoyoung.slug, name: matchedSoyoung.name, category: matchedSoyoung.category } : null,
+        complianceStatus: captionCompliance.status,
+        complianceHits: captionCompliance.hits.length,
+        borrowStructure,
+        replaceContent,
+        nonTransferable,
+      });
+    }
+
+    const tierWeight = code => (code === 'worth' ? 2 : code === 'reference' ? 1 : 0);
+    const ranked = [...items].sort((a, b) =>
+      (tierWeight(b.verdictCode) - tierWeight(a.verdictCode)) || (b.benchmarkScore - a.benchmarkScore),
+    );
+    const recommended = ranked[0];
+    recommended.isRecommended = true;
+
+    const targetSoyoung = recommended.matchedSoyoung
+      || items.find(i => i.matchedSoyoung)?.matchedSoyoung
+      || (() => {
+        const fallback = this.soyoungService.matchWork({}, soyoungSlug);
+        return fallback ? { slug: fallback.slug, name: fallback.name, category: fallback.category } : null;
+      })();
+    const projectName = targetSoyoung?.name || '医美抗衰项目';
+
+    const mergedPains = [...allPains.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, count]) => ({ label, count }));
+    const topPain = mergedPains[0]?.label || '适应症与真伪验真';
+    const secondPain = mergedPains[1]?.label || '恢复期与痛感预期';
+
+    const bestCollect = [...items].sort((a, b) => (b.ratios.collectRatio ?? -1) - (a.ratios.collectRatio ?? -1))[0];
+    const bestCut = items.filter(i => i.rhythm.avgShotSeconds != null)
+      .sort((a, b) => a.rhythm.avgShotSeconds - b.rhythm.avgShotSeconds)[0] || null;
+
+    const comparisonSummary = [
+      `共对照 ${items.length} 条样本，综合推荐将 #${recommended.aweme_id}（${recommended.author}，对标分 ${recommended.benchmarkScore}，判定「${recommended.verdict}」）作为首选克隆母版。`,
+      bestCollect?.ratios.collectRatio != null
+        ? `干货收藏效率最高为 #${bestCollect.aweme_id}（藏赞比 ${(bestCollect.ratios.collectRatio * 100).toFixed(1)}%），说明避坑与核验清单最能撬动二次保存。`
+        : '部分样本暂缺完整收藏数据，建议优先保留清单式干货段落提高完播与保存率。',
+      bestCut
+        ? `已抽帧样本中最紧凑节奏为 #${bestCut.aweme_id}（${bestCut.rhythm.shotCount} 镜 · 平均 ${bestCut.rhythm.avgShotSeconds}s/镜 · 前 3 秒 ${bestCut.rhythm.golden3sCuts} 次换镜）。`
+        : '当前样本尚未全部完成本地视听抽帧，可在「爆款拆解」页对首选标杆抽帧以获取逐镜切点参考。',
+    ].join(' ');
+
+    const rawDirections = [
+      {
+        index: 0,
+        directionId: 'doctor_authority',
+        title: `方向一：执业医生降维拆解向（借 #${recommended.aweme_id} 抓停骨架）`,
+        persona: 'doctor_ip',
+        personaLabel: PERSONAS.doctor_ip.label,
+        techniques: ['换钩子', '加专业医学观点', '换呈现形式'],
+        targetPacing: bestCut ? `5 镜 · 45s · 约 ${(bestCut.rhythm.avgShotSeconds || 6).toFixed(1)}s/镜节奏切换` : '5 镜 · 48s · 前 3 秒强抓停节奏',
+        openingHook: this.checkCompliance(`做了多年皮肤面诊，实话讲清楚：做「${projectName}」前如果不搞懂「${topPain}」，很容易踩坑`).rewrittenText,
+        angle: this.checkCompliance(`沿用「${recommended.hookType}」开场张力，将中段升级为皮肤解剖层次讲解与适应症筛选，严守客观边界。`).rewrittenText,
+        complianceNote: '用解剖与适应症替代疗效保证；不出现绝对化排名词。',
+      },
+      {
+        index: 1,
+        directionId: 'consultant_pitfall',
+        title: `方向二：美学顾问验真避坑向（跨标杆痛点合体）`,
+        persona: 'consultant_ip',
+        personaLabel: PERSONAS.consultant_ip.label,
+        techniques: ['换结构顺序', '融合跨标杆痛点', '换细分人群场景'],
+        targetPacing: '5 镜 · 45s · 1-2-3 核验清单节奏',
+        openingHook: this.checkCompliance(`别一进门就只问「${projectName}」多少钱！先看懂这 3 步验真与「${topPain}」对照表`).rewrittenText,
+        angle: this.checkCompliance(`融合 ${items.length} 条标杆评论区高频追问（${topPain} / ${secondPain}），用同框实物扫码演示取代空洞口播。`).rewrittenText,
+        complianceNote: '重点呈现设备/耗材溯源码与机构执业资质核对，严禁私信导流词汇。',
+      },
+      {
+        index: 2,
+        directionId: 'diary_recovery',
+        title: `方向三：求美恢复期纪实科普向（去焦虑场景重塑）`,
+        persona: 'diary_ip',
+        personaLabel: PERSONAS.diary_ip.label,
+        techniques: ['换真实体感场景', '换视角', '加个体差异客观观点'],
+        targetPacing: '5 镜 · 48s · 日期时间锚点递进',
+        openingHook: this.checkCompliance(`做完「${projectName}」第 1 到第 7 天真实体感什么样？把关于「${secondPain}」的大实话一次性摊开说`).rewrittenText,
+        angle: this.checkCompliance('改用求美体验日志第一视角切入面诊到术后护理全流程，强调个体代谢与护理配合差异，避免制造容貌焦虑。').rewrittenText,
+        complianceNote: '客观说明具体维持周期与消肿过程因人而异，禁用个人对比效果承诺。',
+      },
+    ];
+
+    const reviewText = rawDirections.map(d => `${d.title} ${d.openingHook} ${d.angle}`).join('\n');
+    const compliance = this.checkCompliance(reviewText);
+
+    const payload = {
+      defaultPersona: (PERSONAS[persona] || PERSONAS.doctor_ip).id,
+      recommendedWorkId: recommended.aweme_id,
+      targetProject: targetSoyoung,
+      comparisonSummary,
+      topPainBuckets: mergedPains,
+      items,
+      cloneDirections: rawDirections,
+      compliance,
+    };
+
+    return this.#saveBlueprint({
+      kind: 'benchmark_compare',
+      work_id: recommended.aweme_id,
+      soyoung_slug: targetSoyoung?.slug ?? null,
+      title: `多标杆对照与克隆方向 · ${projectName} (${items.length}条)`,
+      payload,
+      compliance_status: compliance.status,
+    }, llm);
+  }
+
+  createClonePlan({
+    workId = null,
+    soyoungSlug = null,
+    persona = 'doctor_ip',
+    assetIds = [],
+    sourceHookId,
+    openingText,
+    sourceBenchmarkId,
+    directionIndex = 0,
+    breakdownId = null,
+  } = {}, { llm = null } = {}) {
     const sourceHook = sourceHookId ? this.db.getBlueprint(sourceHookId) : null;
     if (sourceHookId && sourceHook?.kind !== 'hook_lab') {
       throw Object.assign(new Error('来源拆解已删除或类型不符，请重新选择开场拆解。'), { status: 404, code: 'source_hook_not_found' });
     }
+    const sourceBenchmark = sourceBenchmarkId ? this.db.getBlueprint(sourceBenchmarkId) : null;
+    if (sourceBenchmarkId && sourceBenchmark?.kind !== 'benchmark_compare') {
+      throw Object.assign(new Error('来源多标杆对照已删除或类型不符，请重新选择对照报告。'), { status: 404, code: 'source_benchmark_not_found' });
+    }
+
+    let chosenDirection = null;
+    if (sourceBenchmark) {
+      const dirs = sourceBenchmark.payload?.cloneDirections || [];
+      const idx = Math.max(0, Math.min(Math.max(0, dirs.length - 1), Number(directionIndex) || 0));
+      chosenDirection = dirs[idx] || null;
+      workId = workId || sourceBenchmark.work_id;
+      soyoungSlug = soyoungSlug || sourceBenchmark.soyoung_slug;
+      if (chosenDirection?.persona) persona = chosenDirection.persona;
+    }
+
     if (sourceHook) {
       workId = sourceHook.work_id;
       soyoungSlug = sourceHook.soyoung_slug;
     }
     const work = workId ? this.db.getWork(workId) : null;
-    if (workId && !work && !sourceHook) {
+    if (workId && !work && !sourceHook && !sourceBenchmark) {
       throw Object.assign(new Error('作品不存在，无法生成克隆建议'), { status: 404, code: 'work_not_found' });
     }
     const chosenPersona = PERSONAS[persona] || PERSONAS.doctor_ip;
@@ -538,7 +731,11 @@ export class MedAiStudio {
     const commentPains = summarizeCommentPains(comments);
     const topPain = commentPains[0]?.label || pains[0] || '适应症筛选';
 
-    const shots = [
+    const refBreakdown = (breakdownId ? this.#breakdownById(breakdownId) : null) || this.#latestCompletedBreakdown(work?.aweme_id);
+    const refShots = Array.isArray(refBreakdown?.report?.shots) ? refBreakdown.report.shots : [];
+    const remixTechniques = chosenDirection?.techniques || ['换钩子', '加专业医学观点', '换呈现形式'];
+
+    const baseShots = [
       {
         timeRange: '0-3s',
         visual: `${chosenPersona.label}近景直视镜头，手持正规机构/仪器示意图或面诊记录本，大字花字打在屏幕中上方`,
@@ -571,13 +768,48 @@ export class MedAiStudio {
       },
     ];
 
-    const opening = openingText || sourceHook?.payload.hookBreakdown?.openingText;
-    if (opening) shots[0].voiceover = opening;
-    const fullVoiceover = shots.map(s => s.voiceover).join('\n');
+    const opening = openingText || sourceHook?.payload.hookBreakdown?.openingText || chosenDirection?.openingHook;
+    if (opening) baseShots[0].voiceover = opening;
+
+    const shots = baseShots.map((s, index) => {
+      const beat = CLONE_BEATS[index] || CLONE_BEATS[0];
+      const refShot = refShots.length
+        ? refShots[Math.min(refShots.length - 1, Math.floor((index * refShots.length) / baseShots.length))]
+        : null;
+      return {
+        ...s,
+        beatKey: beat.key,
+        beatLabel: beat.label,
+        startSec: beat.startSec,
+        endSec: beat.endSec,
+        durationSec: beat.endSec - beat.startSec,
+        remixTechniques: index === 0 ? remixTechniques.slice(0, 2) : [remixTechniques[index % remixTechniques.length]],
+        originalRef: refShot ? {
+          breakdownId: refBreakdown.id,
+          shotId: refShot.id,
+          timeRange: `${Number(refShot.start).toFixed(1)}-${Number(refShot.end).toFixed(1)}s`,
+          editingNote: refShot.editing || '参考原片切换节拍',
+          visualSummary: refShot.visual || '原片对应镜头结构',
+          frame: refShot.frame || null,
+          guardrail: '仅借用节奏与切换节拍，严禁搬运原片画面与台词',
+        } : {
+          breakdownId: null,
+          shotId: null,
+          timeRange: s.timeRange,
+          editingNote: '按黄金口播节拍参考（可在爆款拆解页抽取原片帧对比）',
+          visualSummary: work ? `参考对标作品 #${work.aweme_id} 的结构位（${beat.label}）` : `标准医美${beat.label}结构位`,
+          frame: null,
+          guardrail: '仅借用节奏框架，全部素材需本账号原创实拍',
+        },
+      };
+    });
+
+    const fullVoiceover = shots.map(s => `${s.voiceover}\n${s.overlayText}`).join('\n');
     const compliance = this.checkCompliance(fullVoiceover);
     if (compliance.status === 'warning') {
       shots.forEach(shot => {
         shot.voiceover = this.checkCompliance(shot.voiceover).rewrittenText;
+        shot.overlayText = this.checkCompliance(shot.overlayText).rewrittenText;
       });
     }
 
@@ -588,11 +820,31 @@ export class MedAiStudio {
       shot.assetId = referenced[index]?.asset_id ?? null;
     });
 
+    const totalDurationSec = shots.at(-1)?.endSec ?? 48;
     const payload = {
       persona: chosenPersona,
       ...(sourceHook ? { sourceHookId: sourceHook.blueprint_id } : {}),
+      ...(sourceBenchmark ? { sourceBenchmarkId: sourceBenchmark.blueprint_id, selectedDirection: chosenDirection } : {}),
       targetProject: item ? { slug: item.slug, name: item.name, category: item.category } : null,
       benchmarkWork: work ? { aweme_id: work.aweme_id, url: work.url, digg_count: work.digg_count, caption: work.caption } : null,
+      referencedAssets: referenced.map(asset => ({
+        asset_id: asset.asset_id,
+        title: asset.title,
+        source: asset.source,
+        authorization_status: asset.authorization_status,
+        soyoung_slug: asset.soyoung_slug,
+        file_name: asset.file_name,
+        file_path: asset.file_path,
+      })),
+      assetPolicy: '分镜只引用本账号成片或已授权素材。他人作品下载不会进入素材库，也不能作为克隆复用画面。',
+      sopMeta: {
+        stage: 6,
+        totalDurationSec,
+        avgShotSec: Number((totalDurationSec / shots.length).toFixed(1)),
+        remixTechniques,
+        hasVideoFrameRef: Boolean(refShots.length),
+        refBreakdownId: refBreakdown?.id || null,
+      },
       worthBenchmarking: {
         verdict: work && (work.digg_count ?? 0) >= 50 ? '值得结构复刻（保留节奏，重做医美专业内容）' : '可作结构参考',
         borrowStructure: [
@@ -604,20 +856,9 @@ export class MedAiStudio {
           '严禁搬运原片画面、字幕或具体患者对比照',
           `全部替换为本机构/本账号实拍场景与「${projectName}」客观医学机制`,
           '把原片可能存在的绝对化承诺替换为“个体差异说明 + 合规验真提醒”',
-          '交付物限于合规分镜文案和本机构自有素材的拍摄说明，不复制对标原片文件',
         ],
       },
       shots,
-      referencedAssets: referenced.map(asset => ({
-        asset_id: asset.asset_id,
-        title: asset.title,
-        source: asset.source,
-        authorization_status: asset.authorization_status,
-        soyoung_slug: asset.soyoung_slug,
-        file_name: asset.file_name,
-        file_path: asset.file_path,
-      })),
-      assetPolicy: '分镜只引用本账号成片或已授权素材。他人作品下载不会进入素材库，也不能作为克隆复用画面。',
       followUpTopics: [
         `${projectName}术后 1-7 天正确修护顺序，哪些护肤成分先停用？`,
         `预算 5 千到 1 万做${item?.category || '面部抗衰'}，单项目和联合方案怎么排先后？`,
@@ -625,7 +866,7 @@ export class MedAiStudio {
       ],
       compliance,
       publishGate: draftPublishGate(),
-      agentDeepPrompt: `请结合我选择的「${chosenPersona.label}」人设和医美项目「${projectName}」，对以上 5 镜克隆分镜脚本做更贴近口语习惯的润色，并检查是否完全符合医疗广告合规要求。润色结果仍只是草稿：机构许可、医师资格和医疗广告审查证明未填写齐时，不能当作可发布文案导出。`,
+      agentDeepPrompt: `请结合我选择的「${chosenPersona.label}」人设和医美项目「${projectName}」，以及二创手法（${remixTechniques.join(' + ')}），对以上 5 镜双栏克隆分镜脚本做更贴近口语习惯的润色，并检查是否完全符合《医疗广告管理办法》。`,
     };
 
     return this.#saveBlueprint({
@@ -635,7 +876,7 @@ export class MedAiStudio {
       title: `合规克隆方案 · ${projectName} (${chosenPersona.label})`,
       payload,
       compliance_status: compliance.status,
-    });
+    }, llm);
   }
 
   credentialGate(profile = this.db.getMedCredentials()) {

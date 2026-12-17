@@ -1,6 +1,9 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { materialPage, downloadFile, serveFile } from './materialLibrary.mjs';
+import { CreatorWorkspace } from './creatorWorkspace.mjs';
+import { CreatorMedia } from './creatorMedia.mjs';
+import { createProviderGateway } from './creatorProviders.mjs';
 import { BreakdownJobs } from './breakdownJobs.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -10,13 +13,14 @@ import { ImportService } from './importService.mjs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ExploreWorkspaceBridge } from './exploreWorkspace.mjs';
+import { buildExploreHotTopics } from './exploreHotTopics.mjs';
 import { DouyinSession } from './douyinSession.mjs';
 import { BitableExchange } from './bitableExchange.mjs';
 import { SoyoungService } from './soyoungService.mjs';
 import { DownloadService } from './downloadService.mjs';
 import { MedAiStudio } from './medAiStudio.mjs';
-import { RedfoxClient } from './redfoxClient.mjs';
 import { AssetLibrary } from './assetLibrary.mjs';
+import { exportBlueprintHtml } from './studioExport.mjs';
 import { createWorkbenchSettings } from './workbenchSettings.mjs';
 import { buildAnalysis, comparisonPayload } from './workAnalysisService.mjs';
 import { generateAnalysisComparison } from './studioLlm.mjs';
@@ -38,6 +42,76 @@ const object = value => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('body 需要 JSON 对象');
   return value;
 };
+const safeText = (value, limit) => (typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value) ? value.trim() : '');
+const emptyLlmState = () => ({ enabled: false, configured: false, source: 'dsh', provider: '', providerName: '', model: '', modelName: '', supportsVision: false, baseUrl: '', apiKey: '' });
+function parseDshLlmHeader(raw) {
+  if (raw.length > 8192) throw fail('DSH 模型上下文无效。', 400, 'invalid_dsh_llm_context');
+  let parsed;
+  try { parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')); } catch { throw fail('DSH 模型上下文无效。', 400, 'invalid_dsh_llm_context'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.enabled !== 'boolean') {
+    throw fail('DSH 模型上下文无效。', 400, 'invalid_dsh_llm_context');
+  }
+  const provider = safeText(parsed.provider, 120);
+  const providerName = safeText(parsed.providerName, 200) || provider;
+  const model = safeText(parsed.model, 200);
+  const modelName = safeText(parsed.modelName, 200) || model;
+  const supportsVision = Boolean(parsed.supportsVision);
+  if (!parsed.enabled) return { ...emptyLlmState(), provider, providerName, model, modelName, supportsVision };
+  const rawBaseUrl = safeText(parsed.baseUrl, 1024);
+  let url;
+  try { url = new URL(rawBaseUrl); } catch { throw fail('DSH 模型服务地址无效。', 400, 'invalid_dsh_llm_context'); }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password || url.search || url.hash) {
+    throw fail('DSH 模型服务地址仅允许本机环回 HTTP。', 400, 'invalid_dsh_llm_context');
+  }
+  if (!model) throw fail('DSH 模型上下文缺少模型名称。', 400, 'invalid_dsh_llm_context');
+  if (typeof parsed.apiKey !== 'string' || parsed.apiKey.length > 4096 || /[\u0000-\u001f\u007f]/u.test(parsed.apiKey)) {
+    throw fail('DSH 模型认证凭证格式无效。', 400, 'invalid_dsh_llm_context');
+  }
+  return {
+    enabled: true,
+    configured: true,
+    source: 'dsh',
+    provider,
+    providerName,
+    model,
+    modelName,
+    supportsVision,
+    baseUrl: url.href.replace(/\/+$/, ''),
+    apiKey: parsed.apiKey.trim(),
+  };
+}
+function resolveRequestLlm(request, config) {
+  const header = request.headers['x-dsh-llm'];
+  if (Array.isArray(header)) throw fail('DSH 模型上下文无效。', 400, 'invalid_dsh_llm_context');
+  if (typeof header === 'string' && header.trim()) return parseDshLlmHeader(header.trim());
+  if (config.llm?.enabled && config.llm.baseUrl && config.llm.model) {
+    return {
+      ...config.llm,
+      configured: true,
+      source: config.llm.source || 'dsh',
+      provider: config.llm.provider || '',
+      providerName: config.llm.providerName || config.llm.provider || '',
+      modelName: config.llm.modelName || config.llm.model || '',
+      supportsVision: config.llm.supportsVision ?? true,
+    };
+  }
+  return emptyLlmState();
+}
+function publicLlmView(llm) {
+  const enabled = Boolean(llm?.enabled);
+  const provider = llm?.provider || '';
+  const model = llm?.model || '';
+  return {
+    enabled,
+    configured: enabled,
+    source: llm?.source || 'dsh',
+    provider,
+    providerName: llm?.providerName || provider,
+    model,
+    modelName: llm?.modelName || model,
+    supportsVision: Boolean(llm?.supportsVision),
+  };
+}
 const keys = (value, allowed) => {
   if (Object.keys(value).some(k => !allowed.includes(k))) throw fail('存在不支持的字段');
 };
@@ -121,16 +195,17 @@ async function readJson(req, maxBytes=256*1024) {
     throw fail('JSON格式错误');
   }
 }
-export function startServer({ config, db, runner, bitableSync, bitableExchange, importService, soyoungService, redfoxClient, downloadService, medAiStudio, breakdownAnalyzer, settings = createWorkbenchSettings(config), pay = null, log = console, buildId = null, startedAt = new Date().toISOString(), getSupervisor = null }) {
+export function startServer({ config, db, runner, bitableSync, bitableExchange, importService, soyoungService, downloadService, medAiStudio, breakdownAnalyzer, settings = createWorkbenchSettings(config), pay = null, log = console, buildId = null, startedAt = new Date().toISOString(), getSupervisor = null }) {
   const exchange=bitableExchange??new BitableExchange({config,db});
   const account = new DouyinSession({ runner, db, sourceHome: () => getSupervisor?.()?.launch?.reason === 'auto' ? getSupervisor().launch.cwd : config.collector?.ddrHome || process.env.PIPELINE_DDR_HOME });
-  const explore = new ExploreWorkspaceBridge({ collector: runner.collector, session: account, config });
+  const explore = new ExploreWorkspaceBridge({ collector: runner.collector, session: account, config, db });
   const imports=importService??new ImportService({db,runner,bitable:exchange});
   const soyoung=soyoungService??new SoyoungService({db,runner,bitableSync});
   if(!soyoungService) soyoung.seedDefaults();
-  const redfox=redfoxClient??new RedfoxClient({config,db});
-  const downloads=downloadService??new DownloadService({db,config,collector:runner?.collector,redfox});
+  const downloads=downloadService??new DownloadService({db,config,collector:runner?.collector});
   const breakdowns = new BreakdownJobs({ db, config, downloads, analyze: breakdownAnalyzer, readSession: () => account.status() });
+  const media = new CreatorMedia({ db, config });
+  const creator = new CreatorWorkspace({ db, media, breakdowns, providers: createProviderGateway(config) });
   const studio=medAiStudio??new MedAiStudio({db,soyoungService:soyoung,config});
   const library=new AssetLibrary({db});
   // supervisor 在 main.mjs 里晚于 server 创建，用 late-bound getter 取当前状态。
@@ -158,27 +233,20 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
       if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(host)) throw fail('不允许的主机', 403, 'forbidden_host');
       if (request.headers.origin && request.headers.origin !== `http://${host}`) throw fail('不允许跨源请求', 403, 'forbidden_origin');
       if (request.headers['sec-fetch-site'] === 'cross-site') throw fail('不允许跨站请求', 403, 'forbidden_origin');
-      const url = new URL(request.url, `http://${host}`), pathname = url.pathname, method = request.method;
       const secret = config.server.apiToken || process.env.PIPELINE_API_TOKEN;
       if (secret) {
         const actual = Buffer.from(request.headers.authorization || '');
         const expected = Buffer.from(`Bearer ${secret}`);
         if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw fail('管道认证失败', 401, 'unauthorized');
-      } else if (process.env.PIPELINE_SUPERVISED === '1'
-        && config.server.allowUnauthenticated !== true
-        && process.env.PIPELINE_ALLOW_UNAUTHENTICATED !== '1'
-        && pathname !== '/health') {
-        // 宿主托管的管道默认强制认证：桌面端/launchd 都会注入 PIPELINE_API_TOKEN。
-        // 独立部署若确实不需要令牌，必须显式设置 PIPELINE_ALLOW_UNAUTHENTICATED=1。
-        throw fail('管道未配置 API Token，已拒绝本机请求；独立部署请设置 PIPELINE_ALLOW_UNAUTHENTICATED=1 显式关闭认证', 401, 'unauthorized');
       }
+      const url = new URL(request.url, `http://${host}`), pathname = url.pathname, method = request.method;
       const params = Object.fromEntries(url.searchParams);
       const csv = (rows, columns, filename) => send(200, toCsv(rows, columns), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });
       const exploreMedia = pathname.match(/^\/explore\/v1\/downloads\/([a-f0-9-]{36})\/(file|stream)$/);
       if ((exploreMedia && method === 'GET') || (method === 'POST' && pathname === '/explore/request')) {
         const controller = new AbortController();
         response.once('close', () => { if (!response.writableEnded) controller.abort(); });
-        if (!exploreMedia) return send(200, await explore.request(await readJson(request, 65536), controller.signal));
+        if (!exploreMedia) return send(200, await explore.request(await readJson(request, 65536), controller.signal, { llm: resolveRequestLlm(request, config) }));
         const media = await explore.media(exploreMedia[1], exploreMedia[2], url.searchParams, { range: request.headers.range, signal: controller.signal });
         if (!media.ok) { await media.body?.cancel(); throw fail('媒体文件无法读取。', media.status, 'explore_media_failed'); }
         const type = media.headers.get('content-type') || '';
@@ -190,7 +258,187 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         if (media.body) await pipeline(Readable.fromWeb(media.body), response); else response.end();
         return;
       }
+      if (method === 'GET' && pathname === '/explore/hot-topics') {
+        const category = params.category || 'all';
+        const refresh = params.refresh === '1' || params.refresh === 'true';
+        const limit = integer(params.limit, 20, 1, 50);
+        const controller = new AbortController();
+        response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+        const liveHotTopics = await explore.readLiveHotTopics({ refresh, signal: controller.signal });
+        return send(200, buildExploreHotTopics({ db, soyoung, category, limit, liveHotTopics }));
+      }
+      if (method === 'GET' && pathname === '/living-report/snapshot') {
+        if (db.isDouyinSignedOut()) {
+          return send(200, { state: 'disconnected', signedOut: true, message: '已退出本工作台，请先重新登录抖音查看持续报告。' });
+        }
+        if (typeof runner?.collector?.readLivingSnapshot !== 'function') {
+          throw fail('当前采集器暂不支持读取持续报告。', 501, 'living_report_unsupported');
+        }
+        const controller = new AbortController();
+        response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+        const { status, snapshot } = await runner.collector.readLivingSnapshot({ signal: controller.signal });
+        return send(200, {
+          state: 'ready',
+          collectorState: status?.state || 'idle',
+          account: status?.account || null,
+          readPermissions: status?.readPermissions || null,
+          counts: status?.counts || null,
+          updatedAt: snapshot?.updatedAt || status?.updatedAt || null,
+          snapshot,
+        });
+      }
+      if (method === 'POST' && pathname === '/living-report/sync') {
+        const body = await readJson(request, 4096);
+        keys(body, ['mode', 'types']);
+        const mode = body.mode ?? 'direct';
+        if (!['direct', 'full', 'stop'].includes(mode)) throw fail('读取模式无效。', 400, 'invalid_sync_mode');
+        const allowedTypes = new Set(['watch_history', 'liked_videos', 'favorite_videos']);
+        if (body.types !== undefined && (!Array.isArray(body.types) || !body.types.length || body.types.some(item => !allowedTypes.has(item)))) {
+          throw fail('读取分类无效。', 400, 'invalid_sync_types');
+        }
+        const sessionStatus = await account.status();
+        if (sessionStatus.state !== 'connected') {
+          throw fail(sessionStatus.message || '请先登录抖音并授权读取视频。', 409, sessionStatus.signedOut ? 'douyin_signed_out' : 'login_required');
+        }
+        if (typeof runner?.collector?.syncLivingRecords !== 'function') {
+          throw fail('当前采集器暂不支持同步持续报告记录。', 501, 'living_report_unsupported');
+        }
+        const controller = new AbortController();
+        response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+        return send(200, await runner.collector.syncLivingRecords({ mode, types: body.types, signal: controller.signal }));
+      }
+      const requestSignal = () => {
+        const controller = new AbortController();
+        response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+        return controller.signal;
+      };
+      if (method === 'GET' && pathname === '/creator') return send(200, creator.snapshot());
+      if (method === 'GET' && pathname === '/creator/providers') return send(200, { image: creator.imageProvider() });
+      if (method === 'GET' && pathname === '/creator/templates') return send(200, { templates: creator.listTemplates() });
+      if (method === 'POST' && pathname === '/creator/templates') {
+        return send(201, { template: creator.saveTemplate(await readJson(request, 16_384)) });
+      }
+      const templateRoute = pathname.match(/^\/creator\/templates\/([a-f0-9-]{36})(?:\/(use))?$/);
+      if (templateRoute) {
+        if (!templateRoute[2] && method === 'GET') return send(200, { template: creator.getTemplate(templateRoute[1]) });
+        if (!templateRoute[2] && method === 'DELETE') return send(200, creator.removeTemplate(templateRoute[1]));
+        if (templateRoute[2] === 'use' && method === 'POST') {
+          return send(201, { project: creator.useTemplate(templateRoute[1], await readJson(request, 8192)) });
+        }
+        throw fail('此模板操作不支持该请求方法。', 405);
+      }
+      if (method === 'GET' && pathname === '/creator/jobs') {
+        if (!params.projectId) throw fail('请提供项目 ID。');
+        return send(200, { jobs: creator.jobs(params.projectId) });
+      }
+      const creatorJobRoute = pathname.match(/^\/creator\/jobs\/([a-f0-9-]{36})(?:\/(cancel))?$/);
+      if (creatorJobRoute) {
+        if (!creatorJobRoute[2] && method === 'GET') return send(200, { job: creator.job(creatorJobRoute[1]) });
+        if (creatorJobRoute[2] === 'cancel' && method === 'POST') {
+          keys(await readJson(request, 1024), []);
+          return send(200, { job: creator.cancelJob(creatorJobRoute[1]) });
+        }
+        throw fail('此任务操作不支持该请求方法。', 405);
+      }
+      if (method === 'POST' && pathname === '/creator/archives/import') {
+        const body = await readJson(request, 66 * 1024 * 1024);
+        keys(body, ['base64', 'name']);
+        return send(201, { project: await creator.importArchive(body) });
+      }
+      if (method === 'GET' && pathname === '/creator/trends') {
+        if (params.refresh != null && !['0','1'].includes(params.refresh)) throw fail('刷新参数无效。');
+        const trends = await explore.readLiveHotTopics({ refresh: params.refresh === '1', signal: requestSignal() });
+        const readAt = trends.status === 'ok' ? explore.liveHotTopicsCache?.at : null;
+        return send(200, { ...trends, updatedAt: readAt ? new Date(readAt).toISOString() : null });
+      }
+      if (method === 'POST' && pathname === '/creator/brand') {
+        return send(200, { brand: creator.saveBrand(await readJson(request, 16_384)) });
+      }
+      if (method === 'POST' && pathname === '/creator/import') {
+        const body = await readJson(request, 33 * 1024 * 1024);
+        keys(body, ['name','base64','rights','tags']);
+        return send(201, await media.importFile(body));
+      }
+      const metadata = pathname.match(/^\/creator\/media\/([a-f0-9-]{36})$/);
+      if (method === 'PATCH' && metadata) {
+        const body = await readJson(request, 8192);
+        keys(body, ['rights','tags','metadataVersion']);
+        return send(200, media.annotate(metadata[1], body));
+      }
+      if (method === 'POST' && pathname === '/creator/projects') {
+        return send(201, { project: creator.create(await readJson(request, 16_384)) });
+      }
+      const projectRoute = pathname.match(/^\/creator\/projects\/([a-f0-9-]{36})(?:\/(adapt|rewrite|render|generate|subtitles|archive))?$/);
+      if (projectRoute) {
+        const [, id, action] = projectRoute;
+        if (!action && method === 'GET') return send(200, { project: creator.get(id) });
+        if (!action && method === 'DELETE') {
+          if (url.searchParams.size !== 1 || !/^[1-9]\d*$/.test(params.revision) || !Number.isSafeInteger(Number(params.revision))) {
+            throw fail('请提供有效的项目版本再删除。');
+          }
+          return send(200, creator.remove(id, Number(params.revision)));
+        }
+        if (!action && method === 'PATCH') return send(200, { project: creator.save(id, await readJson(request, 65_536)) });
+        if (action === 'adapt' && method === 'POST') {
+          return send(200, { project: creator.save(id, await readJson(request, 4096), true) });
+        }
+        if (action === 'rewrite' && method === 'POST') {
+          const body = await readJson(request, 4096);
+          return send(200, { shots: await creator.rewrite(id, body, resolveRequestLlm(request, config)) });
+        }
+        if (action === 'render' && method === 'POST') {
+          const project = creator.render(id, await readJson(request, 16 * 1024 * 1024));
+          return send(202, { project, job: project.output?.jobId ? creator.job(project.output.jobId) : null });
+        }
+        if (action === 'generate' && method === 'POST') {
+          return send(202, { job: creator.generate(id, await readJson(request, 8192)) });
+        }
+        if (action === 'subtitles' && method === 'GET') {
+          return send(200, creator.subtitleAss(id));
+        }
+        if (action === 'archive' && method === 'GET') {
+          const assets = params.assets === '1';
+          if (params.assets != null && !['0', '1'].includes(params.assets)) throw fail('归档参数无效。');
+          return send(200, await creator.exportArchive(id, { assets }));
+        }
+        throw fail('此项目操作不支持该请求方法。', 405);
+      }
       if (method === 'GET' && pathname === '/douyin/session') return send(200, await account.status());
+      if (method === 'GET' && pathname === '/douyin/session/sources') return send(200, await account.sources({ signal: requestSignal() }));
+      if (method === 'GET' && pathname === '/douyin/session/qrcode') return send(200, await account.qrcode({ signal: requestSignal() }));
+      if (method === 'GET' && pathname === '/douyin/session/verification') return send(200, await account.verification({ signal: requestSignal() }));
+      if (method === 'POST' && pathname === '/douyin/session/connect') {
+        const body = await readJson(request, 4096);
+        keys(body, ['browser', 'fresh', 'accountId']);
+        return send(200, await account.connect({ browser: body.browser, fresh: body.fresh, accountId: body.accountId, signal: requestSignal() }));
+      }
+      if (method === 'POST' && pathname === '/douyin/session/confirm') {
+        const body = await readJson(request, 4096);
+        keys(body, ['id', 'readPermissions', 'adopt', 'accountId']);
+        const confirmed = await account.confirm({ id: body.id, readPermissions: body.readPermissions, adopt: body.adopt, accountId: body.accountId }, { signal: requestSignal() });
+        explore.reset({ release: false });
+        return send(200, confirmed);
+      }
+      if (method === 'POST' && pathname === '/douyin/session/cancel') {
+        const body = await readJson(request, 4096);
+        keys(body, ['id']);
+        return send(200, await account.cancelPending({ id: body.id }, { signal: requestSignal() }));
+      }
+      if (method === 'POST' && pathname === '/douyin/session/verification') {
+        const body = await readJson(request, 4096);
+        keys(body, ['action', 'code']);
+        return send(200, await account.submitVerification({ action: body.action, code: body.code }, { signal: requestSignal() }));
+      }
+      if (method === 'POST' && pathname === '/douyin/session/login-window') {
+        keys(await readJson(request), []);
+        return send(200, await account.revealLoginWindow({ signal: requestSignal() }));
+      }
+      if (method === 'POST' && pathname === '/douyin/session/activate') {
+        const body = await readJson(request, 4096);
+        keys(body, ['accountId']);
+        explore.reset({ release: true });
+        return send(200, await account.activateAccount({ accountId: body.accountId }, { signal: requestSignal() }));
+      }
       if (method === 'POST' && ['/douyin/session/login', '/douyin/session/logout', '/douyin/session/open'].includes(pathname)) {
         keys(await readJson(request), []);
         if (pathname.endsWith('/open')) return send(200, await account.open());
@@ -198,8 +446,11 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         return send(200, pathname.endsWith('/login') ? await account.login() : account.logout());
       }
       if (method === 'GET' && pathname === '/pay/status') return send(200, pay?.status?.() ?? { enabled: false });
-      if (method === 'GET' && pathname === '/settings') return send(200, settings.read());
-      if (method === 'PATCH' && pathname === '/settings') return send(200, settings.update(await readJson(request, 16_384)));
+      if (method === 'GET' && pathname === '/settings') return send(200, { llm: publicLlmView(resolveRequestLlm(request, config)), ...settings.read() });
+      if (method === 'PATCH' && pathname === '/settings') {
+        const updated = settings.update(await readJson(request, 16_384));
+        return send(200, { llm: publicLlmView(resolveRequestLlm(request, config)), ...updated });
+      }
       if (method === 'GET' && pathname === '/health') {
         let collector = 'unreachable';
         try { await runner.collector.health(); collector = 'ok'; } catch { /* Explicit offline state. */ }
@@ -442,13 +693,23 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         return;
       }
       if (method === 'GET' && pathname === '/materials') {
-        return send(200, materialPage(db, { ...params, limit: integer(params.limit, 24, 1, 100), offset: integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER) }));
+        return send(200, materialPage(db.db, { ...params, limit: integer(params.limit, 24, 1, 100), offset: integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER) }));
       }
-      if (method === 'GET' && pathname === '/breakdowns') return send(200, breakdowns.list(integer(params.limit, 30, 1, 100), integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER)));
+      if (method === 'GET' && pathname === '/breakdowns') {
+        const type = params.type ?? 'ai_viral';
+        if (!['all', 'ai_viral', 'hook'].includes(type)) throw fail('type 参数无效');
+        if (params.workId && !/^\d{5,30}$/.test(params.workId)) throw fail('workId 格式无效');
+        if (params.downloadId && !/^[a-f0-9-]{36}$/i.test(params.downloadId)) throw fail('downloadId 格式无效');
+        return send(200, breakdowns.list(integer(params.limit, 30, 1, 100), integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER), {
+          type,
+          workId: params.workId || null,
+          downloadId: params.downloadId || null,
+        }));
+      }
       if (method === 'POST' && pathname === '/breakdowns') {
         const body = await readJson(request, 8192);
         keys(body, ['url','downloadId','useVision']);
-        return send(202, { breakdown: await breakdowns.submit(body) });
+        return send(202, { breakdown: await breakdowns.submit(body, { llm: resolveRequestLlm(request, config) }) });
       }
       const breakdown = pathname.match(/^\/breakdowns\/([a-f0-9-]{36})(?:\/(clone|clone\.fcpxml|VIDEO\.md|assets\/([A-Za-z0-9_-]+\.jpg)))?$/);
       if (breakdown) {
@@ -477,7 +738,7 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         if (!workId && !breakdownId) throw fail('请指定要分析的作品或拆解记录。', 400);
         if (workId && !/^\d{5,30}$/.test(workId)) throw fail('作品 ID 格式无效。', 400);
         if (breakdownId && !/^[a-f0-9-]{36}$/i.test(breakdownId)) throw fail('拆解记录 ID 格式无效。', 400);
-        return send(200, { analysis: await buildAnalysis(db, { workId, breakdownId, dataDir: config.dataDir, signal: request.signal }) });
+        return send(200, { analysis: await buildAnalysis(db.db, { workId, breakdownId, dataDir: config.dataDir, signal: request.signal }) });
       }
       if (method === 'POST' && pathname === '/analysis/compare') {
         const body = await readJson(request, 8192);
@@ -487,9 +748,9 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
         if (!workId && !breakdownId) throw fail('请指定要分析的作品或拆解记录。', 400);
         if (workId && !/^\d{5,30}$/.test(workId)) throw fail('作品 ID 格式无效。', 400);
         if (breakdownId && !/^[a-f0-9-]{36}$/i.test(breakdownId)) throw fail('拆解记录 ID 格式无效。', 400);
-        const llm = config.llm;
-        if (!llm?.enabled) throw fail('请先在管理设置里启用模型服务，再生成对比差异。', 409, 'llm_disabled');
-        const analysis = await buildAnalysis(db, { workId, breakdownId, dataDir: config.dataDir, signal: request.signal });
+        const llm = resolveRequestLlm(request, config);
+        if (!llm?.enabled) throw fail('未检测到可用的 DSH 全局大模型配置，请先在 DSH 设置 → 模型 中完成配置后再生成对比差异。', 409, 'llm_disabled');
+        const analysis = await buildAnalysis(db.db, { workId, breakdownId, dataDir: config.dataDir, signal: request.signal });
         return send(200, { comparison: await generateAnalysisComparison(llm, comparisonPayload(analysis)) });
       }
       const downloadSingle = pathname.match(/^\/downloads\/([0-9a-f-]{36})$/);
@@ -498,39 +759,71 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
           const item = downloads.get(downloadSingle[1]);
           return item ? send(200, { download: item }) : send(404, { error: 'download_not_found' });
         }
-        if (method === 'DELETE') return send(200, await downloads.remove(downloadSingle[1]));
+        if (method === 'DELETE') {
+          creator.guardRemoval(downloadSingle[1]);
+          return send(200, await downloads.remove(downloadSingle[1]));
+        }
       }
       if (method === 'GET' && pathname === '/studio/blueprints') {
         const limit = integer(params.limit, 50, 1, 200);
+        const offset = integer(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
         const kind = params.kind || 'all';
-        if (!['all', 'hook_lab', 'topic_radar', 'clone_plan'].includes(kind)) throw fail('kind 参数无效');
+        if (!['all', 'hook_lab', 'topic_radar', 'clone_plan', 'benchmark_compare'].includes(kind)) throw fail('kind 参数无效');
         if (params.workId && !/^\d{5,30}$/.test(params.workId)) throw fail('workId 格式无效');
-        return send(200, { blueprints: db.listBlueprints({ kind, workId: params.workId || null, limit }) });
+        return send(200, {
+          blueprints: db.listBlueprints({ kind, workId: params.workId || null, limit, offset }),
+          total: db.countBlueprints({ kind, workId: params.workId || null }),
+          limit,
+          offset,
+        });
       }
-      const blueprintSingle = pathname.match(/^\/studio\/blueprints\/([0-9a-f-]{36})$/);
+      const blueprintSingle = pathname.match(/^\/studio\/blueprints\/([0-9a-f-]{36})(?:\/(export\.html))?$/);
       if (blueprintSingle) {
+        const [, bpId, exportAction] = blueprintSingle;
+        if (exportAction === 'export.html') {
+          if (!['GET', 'HEAD'].includes(method)) throw fail('导出仅支持 GET', 405);
+          const bp = db.getBlueprint(bpId);
+          if (!bp) return send(404, { error: 'blueprint_not_found' });
+          const html = await exportBlueprintHtml(bp, { dataDir: config.dataDir });
+          return send(200, method === 'HEAD' ? '' : html, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Disposition': `attachment; filename="med-sop-${bp.kind}-${bpId.slice(0, 8)}.html"`,
+          });
+        }
         if (method === 'GET') {
-          const bp = db.getBlueprint(blueprintSingle[1]);
+          const bp = db.getBlueprint(bpId);
           return bp ? send(200, { blueprint: bp }) : send(404, { error: 'blueprint_not_found' });
         }
         if (method === 'DELETE') {
-          const del = db.deleteBlueprint(blueprintSingle[1]);
+          const del = db.deleteBlueprint(bpId);
           return del.deleted ? send(200, { ok: true, ...del }) : send(404, { error: 'blueprint_not_found' });
         }
       }
+      if (method === 'POST' && pathname === '/studio/benchmark-compare') {
+        const body = await readJson(request); keys(body, ['workIds', 'soyoungSlug', 'persona']);
+        if (!Array.isArray(body.workIds)) throw fail('workIds 必须是数组');
+        return send(201, { blueprint: await studio.createBenchmarkCompare(body, { llm: resolveRequestLlm(request, config) }) });
+      }
       if (method === 'POST' && pathname === '/studio/hook-lab') {
         const body = await readJson(request); keys(body, ['workId', 'customCaption', 'soyoungSlug']);
-        return send(201, { blueprint: await studio.createHookLab(body) });
+        return send(201, { blueprint: await studio.createHookLab(body, { llm: resolveRequestLlm(request, config) }) });
       }
       if (method === 'POST' && pathname === '/studio/topic-radar') {
         const body = await readJson(request); keys(body, ['category', 'soyoungSlugs', 'keyword', 'limit']);
-        return send(201, { blueprint: await studio.createTopicRadar(body) });
+        return send(201, { blueprint: await studio.createTopicRadar(body, { llm: resolveRequestLlm(request, config) }) });
       }
       if (method === 'POST' && pathname === '/studio/clone-plan') {
-        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona', 'assetIds', 'sourceHookId', 'openingText']);
+        const body = await readJson(request); keys(body, ['workId', 'soyoungSlug', 'persona', 'assetIds', 'sourceHookId', 'openingText', 'sourceBenchmarkId', 'directionIndex', 'breakdownId']);
         if (body.sourceHookId !== undefined) body.sourceHookId = string(body.sourceHookId, '来源拆解 ID', 64);
+        if (body.sourceBenchmarkId !== undefined) body.sourceBenchmarkId = string(body.sourceBenchmarkId, '来源标杆对照 ID', 64);
+        if (body.breakdownId !== undefined && body.breakdownId !== null && body.breakdownId !== '') body.breakdownId = string(body.breakdownId, '视频拆解 ID', 64);
         if (body.openingText !== undefined) body.openingText = string(body.openingText, '分镜开场', 500);
-        return send(201, { blueprint: await studio.createClonePlan(body) });
+        if (body.directionIndex !== undefined) {
+          const idx = Number(body.directionIndex);
+          if (!Number.isInteger(idx) || idx < 0 || idx > 2) throw fail('directionIndex 必须是 0–2 的整数');
+          body.directionIndex = idx;
+        }
+        return send(201, { blueprint: await studio.createClonePlan(body, { llm: resolveRequestLlm(request, config) }) });
       }
       if (method === 'GET' && pathname === '/assets') {
         const limit = integer(params.limit, 50, 1, 200);
@@ -590,8 +883,8 @@ export function startServer({ config, db, runner, bitableSync, bitableExchange, 
     }
   });
   server.hasActiveTransfers = () => activeFileStreams > 0;
-  server.stopCreativeWork = () => breakdowns.stop();
-  server.on('close', () => { explore.reset({ release: true }); breakdowns.stop(); void account.close().catch(() => {}); });
+  server.stopCreativeWork = () => Promise.all([breakdowns.stop(), media.stop(), creator.stop()]);
+  server.on('close', () => { explore.reset({ release: true }); breakdowns.stop(); media.stop(); creator.stop(); void account.close().catch(() => {}); });
   server.listen(config.server.port, '127.0.0.1', () => log.log(`[server] 管道 API: http://127.0.0.1:${server.address().port}`));
   return server;
 }

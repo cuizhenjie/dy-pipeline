@@ -26,11 +26,11 @@ window.__ModuleLoader__.load({
           if (frame) frames.add(frame)
           return () => frames.delete(frame)
         }, [])
-        return h('iframe', { ref, src: '/douyin-pipeline/', title: '抖音采集与内容复盘', onLoad: e => send(e.currentTarget),
+        return h('iframe', { ref, src: '/douyin-pipeline/', title: '3COOL 企业自媒体工作台', onLoad: e => send(e.currentTarget),
           sandbox: 'allow-scripts allow-same-origin allow-downloads allow-forms allow-popups allow-popups-to-escape-sandbox',
           style: { width: '100%', height: '100%', border: 0, display: 'block', minHeight: 0 } })
       }
-      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'douyin', order: 7, label: () => '抖音工作台' }, RadarIcon))
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'douyin', order: 7, label: () => '自媒体工作台' }, RadarIcon))
       ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'douyin' }, Panel))
     }
     return { isPlugin: true, inject: ['slots'], apply }

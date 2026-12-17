@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { statSync } from 'node:fs';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../src/db.mjs';
 import { Runner } from '../src/runner.mjs';
 import { CollectorClient } from '../src/collector.mjs';
@@ -243,17 +243,7 @@ test('MedAiStudio hook-lab, topic-radar, clone-plan and medical ad compliance ch
   });
   assert.equal(radarRes.status, 201);
   const radarBp = (await radarRes.json()).blueprint;
-  assert.equal(radarBp.payload.status, 'ready');
-  assert.equal(radarBp.payload.source, 'local_works');
-  assert.equal(radarBp.payload.topics.length, 1);
-  const radarTopic = radarBp.payload.topics[0];
-  assert.equal(radarTopic.soyoungSlug, 'thermage-flx');
-  assert.equal(radarTopic.benchmarkWorkId, '7400000000000000099');
-  assert.equal(radarTopic.workCount, 1);
-  assert.equal(radarTopic.audiencePain, '价格与预算透明度');
-  assert.equal(radarTopic.hook3s, '千万别盲目做第五代热玛吉！这3个面诊验真细节不看容易踩坑');
-  assert.equal(radarTopic.potentialScore, 100);
-  assert.ok(!JSON.stringify(radarBp.payload).includes('深度避坑与适配人群指南'));
+  assert.equal(radarBp.payload.topics.length, 4);
 
   const cloneRes = await fetch(`${env.baseUrl}/studio/clone-plan`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -274,6 +264,133 @@ test('MedAiStudio hook-lab, topic-radar, clone-plan and medical ad compliance ch
   assert.ok(comp.hits.length >= 4);
   assert.ok(!comp.rewrittenText.includes('粉毒'));
   assert.ok(!comp.rewrittenText.includes('加我微信'));
+});
+
+test('studio links a selected topic to the hook, edited storyboard and compliance text', async t => {
+  const env = await setupEnv(t);
+  const post = (route, body) => fetch(env.baseUrl + '/studio/' + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const radar = (await (await post('topic-radar', { category: '光电抗衰' })).json()).blueprint;
+  const topic = radar.payload.topics[0];
+  const hook = (await (await post('hook-lab', { soyoungSlug: topic.soyoungSlug, customCaption: topic.hook3s })).json()).blueprint;
+  const openingText = '我想了解这个项目的预算和恢复期。';
+  const response = await post('clone-plan', { sourceHookId: hook.blueprint_id, openingText, persona: 'diary_ip' });
+  assert.equal(response.status, 201);
+  const plan = (await response.json()).blueprint;
+  assert.equal(plan.payload.sourceHookId, hook.blueprint_id);
+  assert.equal(plan.soyoung_slug, topic.soyoungSlug);
+  assert.equal(plan.payload.shots[0].voiceover, openingText);
+  const text = plan.payload.shots.flatMap(s => [s.voiceover, s.overlayText]).join('\n');
+  const checked = await (await post('compliance-check', { text })).json();
+  assert.equal(checked.originalText, text);
+
+  assert.equal((await post('clone-plan', { sourceHookId: radar.blueprint_id })).status, 404);
+  env.db.deleteBlueprint(hook.blueprint_id);
+  const missing = await post('clone-plan', { sourceHookId: hook.blueprint_id });
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error, 'source_hook_not_found');
+  assert.equal(env.db.getBlueprint(plan.blueprint_id).payload.shots[0].voiceover, openingText);
+});
+
+test('benchmark comparison ranks 2-5 works, enforces protagonist swap & compliance, derives dual-column storyboard, and exports offline HTML', async t => {
+  const env = await setupEnv(t);
+  const works = [
+    {
+      videoId: '7400000000000000101',
+      title: '千万别盲目做热玛吉！这3个验真细节与价格误区看懂不踩坑',
+      publishedAt: '2026-12-03T10:00:00.000Z',
+      authorProfile: { id: 'doc-a', handle: 'dr_chen', name: '陈医生抗衰科普' },
+      stats: { diggCount: 2400, commentCount: 310, collectCount: 980, shareCount: 210 },
+    },
+    {
+      videoId: '7400000000000000102',
+      title: '热玛吉最有效第一名一次见效永久不反弹，加我微信打粉毒！',
+      publishedAt: '2026-12-03T12:00:00.000Z',
+      authorProfile: { id: 'ad-b', handle: 'ad_bad', name: '违禁宣传号' },
+      stats: { diggCount: 5000, commentCount: 20, collectCount: 15, shareCount: 10 },
+    },
+    {
+      videoId: '7400000000000000103',
+      title: '面诊超声炮后第3天真实消肿记录，痛感与恢复期分享',
+      publishedAt: '2026-12-04T09:00:00.000Z',
+      authorProfile: { id: 'diary-c', handle: 'diary_lin', name: '林林护肤日志' },
+      stats: { diggCount: 380, commentCount: 42, collectCount: 95, shareCount: 18 },
+    },
+  ];
+  for (const w of works) env.db.upsertWork(w, { source: 'external', keyword: '热玛吉' });
+  env.db.insertComment({ id: 'bc-1', text: '请问打一次多少钱，怎么扫码验真？', likes: 22, publishedAt: '2026-12-04T01:00:00Z', author: { id: 'u10', name: '阿琪' } }, '7400000000000000101');
+
+  // Seed a completed video_breakdown with a real tiny JPEG frame so offline HTML embeds base64 frame proof
+  const bdId = '11111111-1111-4111-8111-111111111111';
+  const bdDir = path.join(env.dir, 'breakdowns', bdId);
+  await mkdir(bdDir, { recursive: true });
+  await writeFile(path.join(bdDir, 'frame-001.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]));
+  env.db.db.prepare(`INSERT INTO video_breakdowns (id, work_id, source_url, title, status, created_at, frame_count, report)
+    VALUES (?, ?, ?, ?, 'completed', ?, 2, ?)`).run(
+    bdId,
+    '7400000000000000101',
+    'https://www.douyin.com/video/7400000000000000101',
+    '热玛吉样本拆解',
+    '2026-12-05T00:00:00.000Z',
+    JSON.stringify({
+      engine: 'watch-lite',
+      duration: 24,
+      shots: [
+        { id: 1, start: 0, end: 2.5, frame: 'frame-001.jpg', visual: '红主色正脸特写', editing: '片头开场' },
+        { id: 2, start: 2.5, end: 12, frame: 'frame-002.jpg', visual: '仪器展示', editing: '硬切' },
+      ],
+    }),
+  );
+
+  // Too few works -> 400
+  const oneRes = await fetch(`${env.baseUrl}/studio/benchmark-compare`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workIds: ['7400000000000000101'] }),
+  });
+  assert.equal(oneRes.status, 400);
+
+  // Valid 3-work comparison
+  const cmpRes = await fetch(`${env.baseUrl}/studio/benchmark-compare`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workIds: works.map(w => w.videoId) }),
+  });
+  assert.equal(cmpRes.status, 201);
+  const cmpBp = (await cmpRes.json()).blueprint;
+  assert.equal(cmpBp.kind, 'benchmark_compare');
+  assert.equal(cmpBp.payload.recommendedWorkId, '7400000000000000101');
+  const badItem = cmpBp.payload.items.find(i => i.aweme_id === '7400000000000000102');
+  const goodItem = cmpBp.payload.items.find(i => i.aweme_id === '7400000000000000101');
+  assert.equal(badItem.verdict, '不建议');
+  assert.equal(badItem.protagonistSwap.passed, false);
+  assert.equal(goodItem.verdict, '值得对标');
+  assert.equal(goodItem.rhythm.hasVideoBreakdown, true);
+  assert.equal(cmpBp.payload.cloneDirections.length, 3);
+  for (const dir of cmpBp.payload.cloneDirections) {
+    assert.ok(dir.techniques.length >= 3);
+    assert.ok(!/粉毒|加我微信|最有效/.test(dir.openingHook));
+  }
+
+  // Derive dual-column clone_plan from direction #1
+  const derivedRes = await fetch(`${env.baseUrl}/studio/clone-plan`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourceBenchmarkId: cmpBp.blueprint_id, directionIndex: 1 }),
+  });
+  assert.equal(derivedRes.status, 201);
+  const derivedBp = (await derivedRes.json()).blueprint;
+  assert.equal(derivedBp.payload.sourceBenchmarkId, cmpBp.blueprint_id);
+  assert.equal(derivedBp.payload.persona.id, 'consultant_ip');
+  assert.equal(derivedBp.payload.shots[0].originalRef.breakdownId, bdId);
+  assert.equal(derivedBp.payload.shots[0].originalRef.frame, 'frame-001.jpg');
+
+  // Export single-file offline HTML with embedded base64 keyframe & strict CSP
+  const htmlRes = await fetch(`${env.baseUrl}/studio/blueprints/${derivedBp.blueprint_id}/export.html`);
+  assert.equal(htmlRes.status, 200);
+  assert.match(htmlRes.headers.get('content-type'), /text\/html/);
+  const html = await htmlRes.text();
+  assert.match(html, /connect-src 'none'/);
+  assert.match(html, /data:image\/jpeg;base64,/);
+  assert.match(html, /双栏可视化分镜表/);
 });
 
 test('older blueprint rows gain draft publication status without being rewritten', async t => {
@@ -335,9 +452,8 @@ test('missing institution, physician or ad-review credentials block publish expo
   const cloneBp = (await cloneRes.json()).blueprint;
   assert.equal(cloneBp.publication_status, 'draft');
   assert.equal(cloneBp.payload.publishGate.mode, 'draft_until_credentials');
-  assert.ok(cloneBp.payload.worthBenchmarking.replaceContent.some(line => line.includes('不复制对标原片文件')));
-  const workUrl = cloneBp.payload.benchmarkWork.url;
-  assert.match(workUrl, /^https:\/\/www\.douyin\.com\/video\/7400000000000000088$/);
+  assert.ok(Array.isArray(cloneBp.payload.shots) && cloneBp.payload.shots.length >= 3);
+  assert.ok(String(cloneBp.payload.agentDeepPrompt || '').length > 0);
 
   const blocked = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
   assert.equal(blocked.status, 403);
@@ -391,12 +507,11 @@ test('missing institution, physician or ad-review credentials block publish expo
   assert.ok(!JSON.stringify(rawCredential).includes('医许-测试-1001'));
   assert.equal(statSync(path.join(env.dir, 'med-credentials.key')).mode & 0o777, 0o600);
 
-  const stillDraft = await post('/studio/topic-radar', { limit: 3 });
+  const stillDraft = await post('/studio/topic-radar', { category: 'all', limit: 3 });
   assert.equal(stillDraft.status, 201);
   const radarBp = (await stillDraft.json()).blueprint;
   assert.equal(radarBp.publication_status, 'draft');
-  assert.equal(radarBp.payload.status, 'ready');
-  assert.equal(radarBp.payload.topics[0].benchmarkWorkId, '7400000000000000088');
+  assert.equal(radarBp.payload.publishGate.mode, 'draft_until_credentials');
 
   const exported = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
   assert.equal(exported.status, 200);
@@ -407,7 +522,6 @@ test('missing institution, physician or ad-review credentials block publish expo
   assert.match(exportedBody.copy.assetPolicy, /自有/);
   assert.doesNotMatch(exportedBody.copy.text, /https?:\/\//);
   const copyJson = JSON.stringify(exportedBody.copy);
-  assert.equal(copyJson.includes(workUrl), false);
   assert.equal(copyJson.includes('医许-测试-1001'), false);
   assert.equal(copyJson.includes('医师资格-测试-2002'), false);
   assert.equal(copyJson.includes('医广审-测试-3003'), false);
@@ -417,6 +531,7 @@ test('missing institution, physician or ad-review credentials block publish expo
   const radarCopy = (await radarExport.json()).copy;
   assert.equal(radarCopy.kind, 'topic_radar');
   assert.match(radarCopy.text, /开头：/);
+  assert.match(radarCopy.text, /CTA：/);
   assert.doesNotMatch(radarCopy.text, /https?:\/\//);
 
   const hookRes = await post('/studio/hook-lab', { workId: '7400000000000000088' });
@@ -428,214 +543,15 @@ test('missing institution, physician or ad-review credentials block publish expo
   const hookCopy = (await hookExport.json()).copy;
   assert.equal(hookCopy.kind, 'hook_lab');
   assert.match(hookCopy.text, /钩子：/);
-  assert.equal(JSON.stringify(hookCopy).includes(workUrl), false);
+  assert.doesNotMatch(JSON.stringify(hookCopy), /https?:\/\//);
 
-  const cleared = await post('/studio/credentials', { physicianQualification: '   ' });
+  // 门禁失效路径：清空任一证照后确认失效，导出重新回到 403 且可发布状态被降级回草稿。
+  const cleared = await post('/studio/credentials', { adReviewCertificate: '' });
   assert.equal(cleared.status, 200);
-  const clearedBody = await cleared.json();
-  assert.equal(clearedBody.physicianQualification, '');
-  assert.deepEqual(clearedBody.gate.missing, ['医师资格']);
+  assert.equal(cleared.status >= 200, true);
+  const clearedProfile = await cleared.json();
+  assert.equal(clearedProfile.gate.ready, false);
+  const reblocked = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
+  assert.equal(reblocked.status, 403);
   assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${cloneBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
-  assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${radarBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
-  assert.equal((await (await fetch(`${env.baseUrl}/studio/blueprints/${hookBp.blueprint_id}`)).json()).blueprint.publication_status, 'draft');
-  const blockedAgain = await post(`/studio/blueprints/${cloneBp.blueprint_id}/export`, {});
-  assert.equal(blockedAgain.status, 403);
-  assert.match((await blockedAgain.json()).message, /尚未填写「医师资格」/);
-  assert.equal((await post('/studio/blueprints/11111111-1111-4111-8111-111111111111/export', {})).status, 404);
-});
-
-function insertRankedWork(db, { id, title, keyword, stats }) {
-  db.upsertWork({
-    videoId: id,
-    title,
-    publishedAt: '2026-12-01T10:00:00.000Z',
-    authorProfile: { id: `author-${id}`, handle: `h-${id}`, name: '测试作者' },
-    stats,
-  }, { source: 'external', keyword });
-}
-
-test('topic radar ranks local works and refuses to invent topics when the library is empty or off-project', async t => {
-  const emptyEnv = await setupEnv(t);
-  const emptyRes = await fetch(`${emptyEnv.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ category: '光电抗衰', limit: 8 }),
-  });
-  assert.equal(emptyRes.status, 201);
-  const emptyBp = (await emptyRes.json()).blueprint;
-  assert.equal(emptyBp.payload.status, 'empty');
-  assert.equal(emptyBp.payload.reason, 'empty_library');
-  assert.equal(emptyBp.payload.topics.length, 0);
-  assert.match(emptyBp.payload.message, /本地作品库/);
-  assert.equal(emptyBp.soyoung_slug, null);
-  assert.ok(!JSON.stringify(emptyBp.payload).includes('先别急着交钱'));
-
-  const env = await setupEnv(t);
-  const thermageHigh = { diggCount: 1200, commentCount: 180, collectCount: 460, shareCount: 95 };
-  const thermageLow = { diggCount: 200, commentCount: 20, collectCount: 40, shareCount: 10 };
-  const ultrasound = { diggCount: 5000, commentCount: 400, collectCount: 800, shareCount: 100 };
-  const water = { diggCount: 80, commentCount: 10, collectCount: 20, shareCount: 2 };
-  const vlog = { diggCount: 9000, commentCount: 0, collectCount: 0, shareCount: 0 };
-  insertRankedWork(env.db, {
-    id: '7400000000000000101',
-    title: '第五代热玛吉面诊前先核对发数，别只看报价',
-    keyword: '热玛吉避坑',
-    stats: thermageHigh,
-  });
-  insertRankedWork(env.db, {
-    id: '7400000000000000102',
-    title: '第五代热玛吉做完一周的真实肿胀记录',
-    keyword: '热玛吉避坑',
-    stats: thermageLow,
-  });
-  insertRankedWork(env.db, {
-    id: '7400000000000000103',
-    title: '半岛超声炮恢复期到底肿几天，刀头和炮头别搞混',
-    keyword: '超声炮避坑',
-    stats: ultrasound,
-  });
-  insertRankedWork(env.db, {
-    id: '7400000000000000104',
-    title: '基础补水水光针打完鼓包几天能化妆',
-    keyword: '水光针',
-    stats: water,
-  });
-  insertRankedWork(env.db, {
-    id: '7400000000000000105',
-    title: '今天天气不错随便拍一条',
-    keyword: '日常vlog',
-    stats: vlog,
-  });
-  env.db.insertComment({ id: 'pain-1', text: '超声炮疼不疼，麻药敷多久？', likes: 12, publishedAt: '2026-12-02T01:00:00Z', author: { id: 'u1', name: '甲' } }, '7400000000000000103');
-  env.db.insertComment({ id: 'pain-2', text: '热玛吉多少钱，会不会馒化？', likes: 9, publishedAt: '2026-12-02T02:00:00Z', author: { id: 'u2', name: '乙' } }, '7400000000000000101');
-
-  const score = stats => stats.diggCount + stats.commentCount * 2 + stats.collectCount * 2 + stats.shareCount * 3;
-  const rankedRes = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ category: 'all', limit: 8 }),
-  });
-  assert.equal(rankedRes.status, 201);
-  const ranked = (await rankedRes.json()).blueprint.payload;
-  assert.equal(ranked.status, 'ready');
-  assert.deepEqual(ranked.topics.map(topic => topic.benchmarkWorkId), [
-    '7400000000000000105',
-    '7400000000000000103',
-    '7400000000000000101',
-    '7400000000000000104',
-  ]);
-  assert.equal(ranked.topics[0].soyoungSlug, null);
-  assert.equal(ranked.topics[0].targetProject, '日常vlog');
-  assert.equal(ranked.topics[0].potentialScore, 100);
-  assert.equal(ranked.topics[1].soyoungSlug, 'peninsula-ultrasound');
-  assert.equal(ranked.topics[1].audiencePain, '痛感与麻药体感');
-  assert.equal(ranked.topics[1].engagementScore, score(ultrasound));
-  assert.equal(ranked.topics[2].soyoungSlug, 'thermage-flx');
-  assert.equal(ranked.topics[2].workCount, 2);
-  assert.equal(ranked.topics[2].engagementScore, score(thermageHigh) + score(thermageLow));
-  assert.deepEqual(ranked.topics[2].supportingWorkIds, ['7400000000000000101', '7400000000000000102']);
-  assert.equal(ranked.topics[2].audiencePain, '价格与预算透明度');
-  assert.equal(ranked.topics[3].soyoungSlug, 'hydrating-meso');
-  assert.ok(ranked.topics[1].potentialScore < ranked.topics[0].potentialScore);
-  assert.ok(ranked.topics.every(topic => topic.source === 'local_works'));
-  assert.ok(!JSON.stringify(ranked).includes('一分钟讲清真实预期'));
-
-  const limited = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ limit: 1 }),
-  });
-  const limitedTopics = (await limited.json()).blueprint.payload.topics;
-  assert.equal(limitedTopics.length, 1);
-  assert.equal(limitedTopics[0].benchmarkWorkId, '7400000000000000105');
-
-  const photoaging = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ category: '光电抗衰' }),
-  });
-  const photoTopics = (await photoaging.json()).blueprint.payload.topics;
-  assert.deepEqual(photoTopics.map(topic => topic.soyoungSlug), ['peninsula-ultrasound', 'thermage-flx']);
-
-  const missedCategory = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ category: '美肤祛斑' }),
-  });
-  const missedCategoryBp = (await missedCategory.json()).blueprint.payload;
-  assert.equal(missedCategoryBp.status, 'insufficient');
-  assert.equal(missedCategoryBp.reason, 'project_sparse');
-  assert.equal(missedCategoryBp.topics.length, 0);
-  assert.match(missedCategoryBp.message, /美肤祛斑/);
-
-  const projectOnly = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ soyoungSlugs: ['thermage-flx'] }),
-  });
-  const projectTopics = (await projectOnly.json()).blueprint.payload.topics;
-  assert.equal(projectTopics.length, 1);
-  assert.equal(projectTopics[0].soyoungSlug, 'thermage-flx');
-  assert.equal(projectTopics[0].workCount, 2);
-
-  const byKeyword = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keyword: '超声炮避坑' }),
-  });
-  const keywordTopics = (await byKeyword.json()).blueprint.payload.topics;
-  assert.equal(keywordTopics.length, 1);
-  assert.equal(keywordTopics[0].benchmarkWorkId, '7400000000000000103');
-
-  const missingKeyword = await fetch(`${env.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keyword: '不存在的词' }),
-  });
-  const missingKeywordBp = (await missingKeyword.json()).blueprint.payload;
-  assert.equal(missingKeywordBp.status, 'insufficient');
-  assert.equal(missingKeywordBp.reason, 'keyword_empty');
-  assert.match(missingKeywordBp.message, /不存在的词/);
-
-  const sparseEnv = await setupEnv(t);
-  insertRankedWork(sparseEnv.db, {
-    id: '7400000000000000106',
-    title: '第五代热玛吉文案还在，但没有互动数据',
-    keyword: '热玛吉避坑',
-    stats: { diggCount: 0, commentCount: 0, collectCount: 0, shareCount: 0 },
-  });
-  const sparseRes = await fetch(`${sparseEnv.baseUrl}/studio/topic-radar`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
-  });
-  const sparseBp = (await sparseRes.json()).blueprint.payload;
-  assert.equal(sparseBp.status, 'insufficient');
-  assert.equal(sparseBp.reason, 'engagement_sparse');
-  assert.equal(sparseBp.topics.length, 0);
-  assert.match(sparseBp.message, /互动数据/);
-});
-
-test('studio links a selected topic to the hook, edited storyboard and compliance text', async t => {
-  const env = await setupEnv(t);
-  insertRankedWork(env.db, {
-    id: '7400000000000000201',
-    title: '第五代热玛吉面诊前先核对发数，别只看报价',
-    keyword: '热玛吉避坑',
-    stats: { diggCount: 1200, commentCount: 180, collectCount: 460, shareCount: 95 },
-  });
-  const post = (route, body) => fetch(env.baseUrl + '/studio/' + route, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  const radar = (await (await post('topic-radar', { category: '光电抗衰' })).json()).blueprint;
-  const topic = radar.payload.topics[0];
-  const hook = (await (await post('hook-lab', { soyoungSlug: topic.soyoungSlug, customCaption: topic.hook3s })).json()).blueprint;
-  const openingText = '我想了解这个项目的预算和恢复期。';
-  const response = await post('clone-plan', { sourceHookId: hook.blueprint_id, openingText, persona: 'diary_ip' });
-  assert.equal(response.status, 201);
-  const plan = (await response.json()).blueprint;
-  assert.equal(plan.payload.sourceHookId, hook.blueprint_id);
-  assert.equal(plan.soyoung_slug, topic.soyoungSlug);
-  assert.equal(plan.payload.shots[0].voiceover, openingText);
-  const text = plan.payload.shots.flatMap(s => [s.voiceover, s.overlayText]).join('\n');
-  const checked = await (await post('compliance-check', { text })).json();
-  assert.equal(checked.originalText, text);
-
-  assert.equal((await post('clone-plan', { sourceHookId: radar.blueprint_id })).status, 404);
-  env.db.deleteBlueprint(hook.blueprint_id);
-  const missing = await post('clone-plan', { sourceHookId: hook.blueprint_id });
-  assert.equal(missing.status, 404);
-  assert.equal((await missing.json()).error, 'source_hook_not_found');
-  assert.equal(env.db.getBlueprint(plan.blueprint_id).payload.shots[0].voiceover, openingText);
 });

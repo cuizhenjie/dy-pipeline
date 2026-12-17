@@ -1,7 +1,7 @@
 // 作品分析面板：爆款率仪表 + 本条/爆款基线两侧对照图 + 大模型可比较差异。
 // 指标口径来自 autoclip 研究（2026-10「什么在驱动播放」），包装类只作底线不计入爆款率。
 import { escapeHtml as esc } from './report-view.js'
-import { Modal } from './components.js'
+import { LoadingState, Modal } from './components.js'
 
 const round = (value, digits = 2) => (Number.isFinite(value) ? Number(value.toFixed(digits)) : null)
 
@@ -42,10 +42,10 @@ export function createWorkAnalysis({ request, withBusy, announce, reportError, a
     const unavailable = !metric.available
     const left = unavailable
       ? '<span class="analysis-value muted">不可得</span>'
-      : `<span class="analysis-value">${esc(metric.display)}</span><span class="analysis-bar"><i style="width:${currentWidth.toFixed(1)}%"></i></span>`
+      : `<span class="analysis-value">${esc(metric.display)}</span><progress class="analysis-bar" max="100" value="${currentWidth.toFixed(1)}"></progress>`
     const right = baseline === null
       ? `<span class="analysis-value muted">${esc(metric.baselineDisplay || '无基线')}</span>`
-      : `<span class="analysis-bar"><i style="width:${baselineWidth.toFixed(1)}%"></i></span><span class="analysis-value">${esc(metric.baselineDisplay || '')}</span>`
+      : `<progress class="analysis-bar" max="100" value="${baselineWidth.toFixed(1)}"></progress><span class="analysis-value">${esc(metric.baselineDisplay || '')}</span>`
     const scoreCell = Number.isFinite(metric.score)
       ? `<span class="analysis-score">${metric.score}</span>`
       : '<span class="analysis-score muted">—</span>'
@@ -134,14 +134,14 @@ export function createWorkAnalysis({ request, withBusy, announce, reportError, a
       ${gaps.length ? `<h5>落后于基线</h5><ul class="analysis-gap-list">${gaps.map(item => `<li><strong>${esc(item.label)}</strong>（本条 ${esc(item.current || '—')} / 基线 ${esc(item.baseline || '—')}）<p>${esc(item.why || '')}${item.advice ? '<br>建议：' + esc(item.advice) : ''}</p></li>`).join('')}</ul>` : ''}
       ${wins.length ? `<h5>领先于基线</h5><ul class="analysis-win-list">${wins.map(item => `<li><strong>${esc(item.label)}</strong>（本条 ${esc(item.current || '—')} / 基线 ${esc(item.baseline || '—')}）<p>${esc(item.why || '')}</p></li>`).join('')}</ul>` : ''}
       ${actions.length ? `<h5>下一步</h5><ol class="analysis-action-list">${actions.map(action => '<li>' + esc(action) + '</li>').join('')}</ol>` : ''}
-      <p class="helper">结论来自管理设置里配置的模型（${esc(comparison.model || '')}），只作参考。</p>`
+      <p class="helper">结论来自外层 DSH 全局模型（${esc(comparison.model || '')}），只作参考。</p>`
   }
 
   async function open(workId, breakdownId) {
     if (!dialog || !body) return
     target = { workId: workId || '', breakdownId: breakdownId || '' }
     heading.textContent = '作品分析'
-    body.innerHTML = '<p class="creative-placeholder" role="status">正在读取指标与基线…</p>'
+    body.innerHTML = LoadingState('正在读取指标与基线…', '正在核算内容侧爆款率、同账号/关键词对照基线与本地技术底线。')
     if (!dialog.open) modal.show()
     try {
       const query = new URLSearchParams()
@@ -162,13 +162,14 @@ export function createWorkAnalysis({ request, withBusy, announce, reportError, a
     if (!button || !target) return
     event.preventDefault()
     withBusy(button, async () => {
+      const box = document.getElementById('analysis-comparison')
+      if (box) box.innerHTML = LoadingState('正在调用大模型对比差异…', '正在分析本条作品与爆款基线之间的关键差距与可落地改写动作。')
       try {
         const { comparison } = await request('/analysis/compare', { method: 'POST', body: target })
         renderComparison(comparison)
         announce?.('模型已给出与爆款基线的差异结论。')
       } catch (error) {
-        const box = document.getElementById('analysis-comparison')
-        if (box) box.innerHTML = `<p class="analysis-error">${esc(error.message || '模型对比失败，请检查管理设置。')}</p>`
+        if (box) box.innerHTML = `<p class="analysis-error">${esc(error.message || '模型对比失败，请检查 DSH 全局模型设置。')}</p>`
         reportError?.(error)
       }
     })

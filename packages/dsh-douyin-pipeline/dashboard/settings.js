@@ -2,14 +2,13 @@ const markup = `
   <form id="settings-form" class="stack">
     <div class="matrix-columns">
       <section class="card" aria-labelledby="settings-model">
-        <div class="card-heading"><h2 id="settings-model">语言模型（LLM）</h2></div>
-        <label class="check-label"><input name="enabled" type="checkbox">启用模型润色</label>
-        <p class="helper">启用后，选题开场、拆解改写和分镜口播的草稿与相关文案会发送至下方服务。</p>
-        <label>API 基础地址<input name="baseUrl" type="url" placeholder="https://api.example.com/v1" maxlength="1024" spellcheck="false"></label>
-        <label>模型名称<input name="model" maxlength="200" placeholder="服务商提供的模型 ID" spellcheck="false"></label>
-        <label>API Key<input name="apiKey" type="password" maxlength="4096" autocomplete="new-password" aria-describedby="settings-key-status"></label>
-        <p id="settings-key-status" class="helper"></p>
-        <label class="check-label"><input name="removeKey" type="checkbox">清除已保存的密钥</label>
+        <div class="card-heading">
+          <h2 id="settings-model">语言模型（DSH 全局配置）</h2>
+          <span id="settings-llm-badge" class="badge neutral">读取中</span>
+        </div>
+        <p class="helper">直接使用外层 DSH 的全局模型配置，无需在此重复填写地址、模型或密钥；如需切换或鉴权，请前往 DSH 主界面「设置 → 模型」。</p>
+        <p id="settings-llm-model" class="helper"></p>
+        <p id="settings-llm-vision" class="helper"></p>
       </section>
       <section class="card" aria-labelledby="settings-collection">
         <div class="card-heading"><h2 id="settings-collection">关键词采集</h2></div>
@@ -33,47 +32,43 @@ export function createSettings({ request, withBusy, announce }) {
     panel.innerHTML = markup
     const form = panel.querySelector('form')
     const fields = form.elements
+    const badge = panel.querySelector('#settings-llm-badge')
+    const modelEl = panel.querySelector('#settings-llm-model')
+    const visionEl = panel.querySelector('#settings-llm-vision')
     let saved
-    function sync() {
-      fields.baseUrl.required = fields.model.required = fields.enabled.checked
-      fields.apiKey.disabled = fields.removeKey.checked
-      const destinationChanged = fields.baseUrl.value.trim().replace(/\/+$/, '') !== saved.llm.baseUrl
-      let hint = '密钥可留空，具体取决于模型服务的要求。'
-      if (saved.llm.hasApiKey) hint = destinationChanged ? '更换服务地址后，旧密钥会被清除。' : '已保存密钥。留空可保留，输入新值可替换。'
-      panel.querySelector('#settings-key-status').textContent = hint
-    }
     function fill(value) {
       saved = value
-      fields.enabled.checked = value.llm.enabled
-      fields.baseUrl.value = value.llm.baseUrl
-      fields.model.value = value.llm.model
-      fields.apiKey.value = ''
-      fields.removeKey.checked = false
-      fields.removeKey.disabled = !value.llm.hasApiKey
+      const llm = value.llm || {}
+      badge.className = llm.enabled ? 'badge ok' : 'badge neutral'
+      badge.textContent = llm.enabled ? '已连接 DSH 全局模型' : '未配置 DSH 全局模型'
+      if (llm.enabled) {
+        const providerLabel = llm.providerName || llm.provider || 'DSH 默认提供方'
+        const modelLabel = llm.modelName && llm.modelName !== llm.model
+          ? `${llm.modelName} (${llm.model})`
+          : (llm.model || '未指定模型')
+        modelEl.textContent = `当前模型：${providerLabel} / ${modelLabel}`
+        visionEl.textContent = llm.supportsVision
+          ? '视觉能力：当前全局模型支持图片输入，可用于爆款拆解抽帧解读。'
+          : '视觉能力：当前全局模型不支持图片输入，如需抽帧解读请在 DSH 设置 → 模型 中切换支持图片的模型。'
+      } else {
+        modelEl.textContent = '当前模型：未检测到可用的 DSH 全局模型，AI 润色、视频解析与模型对比将保持离线状态。'
+        visionEl.textContent = '请在 DSH 主界面「设置 → 模型」中完成模型配置后刷新本页。'
+      }
       for (const group of [value.collector, value.filters]) {
         for (const [key, number] of Object.entries(group)) fields[key].value = number
       }
-      sync()
     }
     fill(initial)
-    fields.baseUrl.addEventListener('input', () => { fields.apiKey.value = '' })
-    form.addEventListener('input', sync)
     form.addEventListener('submit', event => {
       event.preventDefault()
       const patch = {}
       const candidate = {
-        llm: { enabled: fields.enabled.checked, baseUrl: fields.baseUrl.value.trim(), model: fields.model.value.trim() },
         collector: { searchMaxPages: fields.searchMaxPages.valueAsNumber, maxWorksPerKeyword: fields.maxWorksPerKeyword.valueAsNumber },
         filters: { publishedWithinDays: fields.publishedWithinDays.valueAsNumber, minDiggCount: fields.minDiggCount.valueAsNumber },
       }
       for (const [group, values] of Object.entries(candidate)) {
         const diff = Object.entries(values).filter(([key, value]) => saved[group][key] !== value)
         if (diff.length) patch[group] = Object.fromEntries(diff)
-      }
-      if (fields.removeKey.checked || fields.apiKey.value) {
-        patch.llm ??= {}
-        patch.llm.baseUrl = candidate.llm.baseUrl
-        patch.llm.apiKey = fields.removeKey.checked ? null : fields.apiKey.value
       }
       return withBusy(event.submitter, async () => {
         if (!Object.keys(patch).length) return announce('设置已是最新。')

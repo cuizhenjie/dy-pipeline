@@ -209,7 +209,7 @@ test('plugin registers and disposes each owned route, tool and skill provider', 
   assert.equal(records.routes.length, 1)
   const provider = records.providers.get('dsh-douyin-pipeline')
   const candidates = await provider.list()
-  assert.equal(candidates.length, 6)
+  assert.equal(candidates.length, 7)
   for (const candidate of candidates) {
     assert.equal(typeof candidate.path, 'string')
     assert.equal(candidate.rank, 600)
@@ -283,7 +283,7 @@ test('manifest packages skills and both entrypoints', async () => {
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
   for (const file of ['skills', 'dashboard', 'lib', 'LICENSE']) assert.ok(pkg.files.includes(file))
   assert.equal(pkg.exports['./client'], './lib/client.js')
-  assert.equal(bundledSkills().length, 6)
+  assert.equal(bundledSkills().length, 7)
   assert.equal(new Set(TOOLS.map(tool => tool.name)).size, TOOLS.length)
 })
 
@@ -340,23 +340,6 @@ test('individual task control routes remain exact and distinct from global resum
   assert.equal(f.calls.length,4)
 })
 
-test('asset library routes forward owned-asset writes and reject download import queries', async t => {
-  const f = await fixture(t)
-  const created = await fetch(f.url + '/api/assets', { method: 'POST', headers: f.write, body: JSON.stringify({ title: '本院成片', source: 'own_finished' }) })
-  assert.equal(created.status, 200)
-  assert.deepEqual(f.calls[0].slice(0, 3), ['POST', '/assets', { title: '本院成片', source: 'own_finished' }])
-  const patched = await fetch(f.url + '/api/assets/11111111-1111-1111-1111-111111111111', { method: 'PATCH', headers: f.write, body: JSON.stringify({ authorizationStatus: 'authorized', tags: ['成片'] }) })
-  assert.equal(patched.status, 200)
-  assert.deepEqual(f.calls[1].slice(0, 3), ['PATCH', '/assets/11111111-1111-1111-1111-111111111111', { authorizationStatus: 'authorized', tags: ['成片'] }])
-  const listed = await fetch(f.url + '/api/assets?authorizationStatus=authorized&source=own_finished&soyoungSlug=thermage-flx')
-  assert.equal(listed.status, 200)
-  assert.equal(f.calls[2][0], 'GET')
-  assert.match(f.calls[2][1], /^\/assets\?/)
-  const blocked = await fetch(f.url + '/api/assets?downloadId=other')
-  assert.equal(blocked.status, 400)
-  assert.equal(f.calls.length, 3)
-})
-
 test('med studio routes, binary download stream and med-studio.js asset work safely', async t => {
   const sampleBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
   const f = await fixture(t, undefined, async () => ({
@@ -373,10 +356,131 @@ test('med studio routes, binary download stream and med-studio.js asset work saf
   assert.equal(dlRes.status, 200)
   assert.equal(dlRes.headers.get('content-type'), 'video/mp4')
   assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), sampleBytes)
-  assert.equal((await fetch(f.url + '/api/studio/credentials')).status, 200)
-  assert.equal((await fetch(f.url + '/api/studio/credentials', { method: 'POST', headers: f.write, body: JSON.stringify({ institutionLicense: 'A' }) })).status, 200)
-  const exported = await fetch(f.url + '/api/studio/blueprints/11111111-1111-4111-8111-111111111111/export', { method: 'POST', headers: f.write, body: '{}' })
-  assert.equal(exported.status, 200)
-  assert.deepEqual(f.calls.at(-1).slice(0, 2), ['POST', '/studio/blueprints/11111111-1111-4111-8111-111111111111/export'])
-  assert.equal((await fetch(f.url + '/api/studio/credentials', { method: 'PUT', headers: f.write, body: '{}' })).status, 405)
+})
+
+test('benchmark comparison and offline SOP HTML export proxy cleanly with strict allowlists', async t => {
+  const f = await fixture(t, async (method, path) => {
+    if (path.endsWith('/export.html')) {
+      return { status: 200, text: '<!doctype html><html><body>SOP</body></html>', contentType: 'text/html' }
+    }
+    return { status: 201, text: JSON.stringify({ blueprint: { blueprint_id: '22222222-2222-4222-8222-222222222222' } }), contentType: 'application/json' }
+  })
+  const cmpRes = await fetch(f.url + '/api/studio/benchmark-compare', {
+    method: 'POST', headers: f.write, body: JSON.stringify({ workIds: ['7400000000000000101', '7400000000000000102'] }),
+  })
+  assert.equal(cmpRes.status, 201)
+  const expRes = await fetch(f.url + '/api/studio/blueprints/22222222-2222-4222-8222-222222222222/export.html')
+  assert.equal(expRes.status, 200)
+  assert.match(expRes.headers.get('content-disposition'), /med-sop-22222222\.html/)
+  assert.match(await expRes.text(), /SOP/)
+})
+
+test('explore hot-topics route proxies allowlisted query params and rejects invalid methods', async t => {
+  const f = await fixture(t, async () => ({
+    status: 200,
+    text: JSON.stringify({ categories: ['光电抗衰'], habitTopics: [], encyclopediaTopics: [], hotWorks: [] }),
+    contentType: 'application/json',
+  }))
+  const ok = await fetch(f.url + '/api/explore/hot-topics?category=' + encodeURIComponent('光电抗衰') + '&refresh=1&limit=10')
+  assert.equal(ok.status, 200)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0][0], 'GET')
+  assert.equal(f.calls[0][1], '/explore/hot-topics?category=%E5%85%89%E7%94%B5%E6%8A%97%E8%A1%B0&refresh=1&limit=10')
+
+  const badMethod = await fetch(f.url + '/api/explore/hot-topics', { method: 'POST', headers: f.write, body: '{}' })
+  assert.equal(badMethod.status, 405)
+  const badQuery = await fetch(f.url + '/api/explore/hot-topics?unknown=1')
+  assert.equal(badQuery.status, 400)
+  assert.equal(f.calls.length, 1)
+})
+
+test('living-report static assets and API routes enforce CSP and proxy allowlists', async t => {
+  const f = await fixture(t, async (method, path, body) => ({
+    status: 200,
+    text: JSON.stringify({ ok: true, method, path, body: body ?? null }),
+    contentType: 'application/json',
+  }))
+
+  const htmlRes = await fetch(f.url + '/living-report/index.html')
+  assert.equal(htmlRes.status, 200)
+  assert.match(htmlRes.headers.get('content-security-policy'), /img-src 'self' data: blob: .*douyinpic\.com.*ibytedtos\.com/)
+  assert.match(await htmlRes.text(), /living-report\.js/)
+
+  const jsRes = await fetch(f.url + '/living-report/living-report.js', { method: 'HEAD' })
+  assert.equal(jsRes.status, 200)
+  const cssRes = await fetch(f.url + '/living-report/living-report.css', { method: 'HEAD' })
+  assert.equal(cssRes.status, 200)
+  const hostRes = await fetch(f.url + '/living-report-host.js', { method: 'HEAD' })
+  assert.equal(hostRes.status, 200)
+
+  const snapRes = await fetch(f.url + '/api/living-report/snapshot')
+  assert.equal(snapRes.status, 200)
+  assert.deepEqual(f.calls[0].slice(0, 2), ['GET', '/living-report/snapshot'])
+
+  const syncRes = await fetch(f.url + '/api/living-report/sync', {
+    method: 'POST',
+    headers: f.write,
+    body: JSON.stringify({ mode: 'direct' }),
+  })
+  assert.equal(syncRes.status, 200)
+  assert.deepEqual(f.calls[1].slice(0, 3), ['POST', '/living-report/sync', { mode: 'direct' }])
+
+  const forbiddenSync = await fetch(f.url + '/api/living-report/sync', {
+    method: 'POST',
+    headers: { Origin: f.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'direct' }),
+  })
+  assert.equal(forbiddenSync.status, 403)
+})
+
+test('douyin session in-modal auth proxy routes enforce allowlist and methods', async t => {
+  const f = await fixture(t, async (method, path, body) => ({
+    status: 200,
+    text: JSON.stringify({ ok: true, method, path, body: body ?? null }),
+    contentType: 'application/json',
+  }))
+
+  for (const route of ['/douyin/session/sources', '/douyin/session/qrcode', '/douyin/session/verification']) {
+    const res = await fetch(f.url + '/api' + route)
+    assert.equal(res.status, 200)
+    assert.deepEqual(f.calls.at(-1).slice(0, 2), ['GET', route])
+  }
+
+  for (const [route, payload] of [
+    ['/douyin/session/connect', { browser: 'app' }],
+    ['/douyin/session/confirm', { id: '11111111-1111-4111-8111-111111111111', readPermissions: { videos: true, chat: false } }],
+    ['/douyin/session/cancel', { id: '11111111-1111-4111-8111-111111111111' }],
+    ['/douyin/session/verification', { action: 'choose' }],
+    ['/douyin/session/login-window', {}],
+    ['/douyin/session/activate', { accountId: 'default' }],
+  ]) {
+    const res = await fetch(f.url + '/api' + route, { method: 'POST', headers: f.write, body: JSON.stringify(payload) })
+    assert.equal(res.status, 200)
+    assert.deepEqual(f.calls.at(-1).slice(0, 3), ['POST', route, payload])
+  }
+  assert.equal(f.calls.find(([, p]) => p === '/douyin/session/connect')[3].timeoutMs, 420_000)
+  assert.equal(f.calls.find(([, p]) => p === '/douyin/session/confirm')[3].timeoutMs, 300_000)
+  assert.equal(f.calls.find(([, p]) => p === '/douyin/session/activate')[3].timeoutMs, 65_000)
+
+  assert.equal((await fetch(f.url + '/api/douyin/session/connect')).status, 405)
+  assert.equal((await fetch(f.url + '/api/douyin/session/sources', { method: 'POST', headers: f.write, body: '{}' })).status, 405)
+  assert.equal((await fetch(f.url + '/api/douyin/session/unknown', { method: 'POST', headers: f.write, body: '{}' })).status, 404)
+})
+
+test('breakdowns and blueprints pagination/filter query parameters pass proxy allowlist', async t => {
+  const f = await fixture(t, async () => ({
+    status: 200,
+    text: JSON.stringify({ items: [], total: 0, counts: { all: 0, ai_viral: 0, hook: 0 } }),
+    contentType: 'application/json',
+  }))
+  const dlId = '11111111-1111-4111-8111-111111111111'
+  const bdRes = await fetch(`${f.url}/api/breakdowns?type=all&workId=7000000001234567890&downloadId=${dlId}&limit=12&offset=12`)
+  assert.equal(bdRes.status, 200)
+  assert.equal(f.calls.at(-1)[1], `/breakdowns?type=all&workId=7000000001234567890&downloadId=${dlId}&limit=12&offset=12`)
+
+  const bpRes = await fetch(`${f.url}/api/studio/blueprints?kind=hook_lab&limit=15&offset=15`)
+  assert.equal(bpRes.status, 200)
+  assert.equal(f.calls.at(-1)[1], '/studio/blueprints?kind=hook_lab&limit=15&offset=15')
+
+  assert.equal((await fetch(`${f.url}/api/breakdowns?unexpected=1`)).status, 400)
 })

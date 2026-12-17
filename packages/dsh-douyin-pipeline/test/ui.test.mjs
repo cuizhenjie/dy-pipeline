@@ -14,9 +14,9 @@ import { snapshot } from './fixture.mjs'
 
 const source = path => readFile(new URL(`../dashboard/${path}`, import.meta.url), 'utf8')
 // 随包的界面文件（lib/index.js 静态白名单去掉根路径）；其中 modules 是页面之间的 ES 模块。
-const shipped = ['explore-host.js', 'explore/index.html', 'explore/explore.js', 'explore/explore.css', 'app.js', 'exchange.js', 'med-studio.js', 'studio-workflow.js', 'material-library.js', 'video-breakdown.js', 'work-analysis.js', 'breakdown-storyboard.js', 'clone-plan.js', 'settings.js', 'douyin-session.js', 'components.js', 'report-view.js', 'router.js', 'styles.css', 'report.css', 'creative.css', 'work-analysis.css',
+const shipped = ['creator.js', 'creator.css', 'explore-host.js', 'explore/index.html', 'explore/explore.js', 'explore/explore.css', 'explore/workbench.css', 'living-report-host.js', 'living-report/index.html', 'living-report/living-report.js', 'living-report/living-report.css', 'app.js', 'exchange.js', 'med-studio.js', 'studio-workflow.js', 'material-library.js', 'video-breakdown.js', 'work-analysis.js', 'breakdown-storyboard.js', 'clone-plan.js', 'settings.js', 'douyin-session.js', 'components.js', 'report-view.js', 'router.js', 'styles.css', 'report.css', 'creative.css', 'work-analysis.css',
   'fonts/dm-sans-latin.woff2', 'fonts/martian-mono-latin.woff2', 'fonts/lustria-latin.woff2']
-const modules = ['explore-host.js', 'app.js', 'exchange.js', 'med-studio.js', 'studio-workflow.js', 'material-library.js', 'video-breakdown.js', 'work-analysis.js', 'breakdown-storyboard.js', 'clone-plan.js', 'settings.js', 'douyin-session.js', 'components.js', 'report-view.js', 'router.js']
+const modules = ['creator.js', 'explore-host.js', 'living-report-host.js', 'app.js', 'exchange.js', 'med-studio.js', 'studio-workflow.js', 'material-library.js', 'video-breakdown.js', 'work-analysis.js', 'breakdown-storyboard.js', 'clone-plan.js', 'settings.js', 'douyin-session.js', 'components.js', 'report-view.js', 'router.js']
 
 // 起一个只服务静态文件的工作台：任何转发到管道的请求都算失败。
 async function serve(t) {
@@ -52,6 +52,57 @@ test('workbench ships only whitelisted local files and its policy allows no inli
     assert.equal((await fetch(workbench.origin + gone)).status, 404, gone)
   assert.ok(!/rareui\.com|<script[^>]+src="https?:|<link[^>]+href="https?:/.test(html))
   assert.equal(workbench.upstreamCalls, 0)
+})
+
+test('企业工作台只挂载一次，离开后过期的模块加载不能恢复旧操作', async () => {
+  const [app, html] = await Promise.all([source('app.js'), source('index.html')])
+  assert.match(html, /id="overview-title"[^>]*>企业自媒体工作台</)
+  assert.match(html, /id="creator-root"[^]*<details id="overview-collection" class="filter-more">[^]*id="overview-stats"[^]*id="overview-jobs"/)
+  assert.doesNotMatch(app.slice(app.indexOf('async function poll()')), /enterCreator\(/)
+  const body = app.slice(app.indexOf('let creator = null'), app.indexOf('let interactiveOps = 0'))
+  const area = {}, calls = [], first = Promise.withResolvers()
+  let revision = 0, loads = 0, mounted = 0
+  const module = {
+    mountCreator(root, host) {
+      assert.equal(root, area)
+      assert.equal(host.api, '/douyin-pipeline/api')
+      mounted++
+      return { enter: value => calls.push(value), leave: () => calls.push('left') }
+    },
+  }
+  const scope = runInNewContext(body.replace("import('./creator.js')", 'loadModule()') + '\n;({ enterCreator, leaveCreator })', {
+    state: { view: 'overview' }, ticket: () => ++revision, current: (_, n) => n === revision,
+    $: () => area, API: '/douyin-pipeline/api', request() {}, navigate() {}, announce() {},
+    loadModule: () => ++loads === 1 ? first.promise : Promise.resolve(module),
+  })
+  const stale = scope.enterCreator({ materialId: 'left-before-load' })
+  scope.leaveCreator()
+  const selected = { breakdownId: 'current' }
+  await scope.enterCreator(selected)
+  first.resolve(module)
+  await stale
+  scope.leaveCreator()
+  await scope.enterCreator()
+  assert.equal(mounted, 1)
+  assert.deepEqual(calls, [selected, 'left', undefined])
+})
+
+test('有来源的创作入口保留素材、作品或拆解记录关联，原采集页继续独立刷新', async () => {
+  const [app, materials, breakdown, html] = await Promise.all([
+    source('app.js'), source('material-library.js'), source('video-breakdown.js'), source('index.html'),
+  ])
+  assert.match(app, /if \(target\.dataset\.creatorWork\) return openCreator\(\{ workId: target\.dataset\.creatorWork, title: target\.dataset\.creatorTitle \}\)/)
+  assert.match(html, /id="creator-media"/)
+  assert.match(materials, /onCreate\(\{ materialId: item\.download_id, tab: 'media' \}\)/)
+  assert.match(breakdown, /onCreate\(\{ breakdownId: button\.dataset\.adaptBreakdown \}\)/)
+  assert.match(breakdown, /if \(detailOrigin === 'overview'\) \{ showView\('overview'\)/)
+  assert.match(app, /openMaterial: item => breakdowns\.openForMaterial\(item, 'ai_viral', \{ origin: 'overview' \}\)/)
+  const calls = []
+  const block = app.slice(app.indexOf('async function loadOverview('), app.indexOf('async function loadTasks()'))
+  const load = runInNewContext(block + '\n;loadOverview', { $: () => ({ open: false }), loadHealth: () => calls.push('health') })
+  await load()
+  await load({ keywords: 4 })
+  assert.deepEqual(calls, ['health'])
 })
 
 test('作品导入页只挂载链接表单，工作台启动时只绑定现存表单', async () => {
@@ -114,7 +165,7 @@ test('works search mounts the packaged Explore workspace and drops the old local
 test('洞察首项作品列表独立查询本地作品，任务关联不改写采集搜索', async () => {
   const [html, app] = await Promise.all([source('index.html'), source('app.js')])
   const insightNav = html.split('<ul class="nav-list" aria-labelledby="nav-group-insight">')[1].split('</ul>')[0]
-  assert.deepEqual([...insightNav.matchAll(/data-view="([^"]+)"/g)].map(match => match[1]), ['worklist', 'accounts', 'comments', 'reports'])
+  assert.deepEqual([...insightNav.matchAll(/data-view="([^"]+)"/g)].map(match => match[1]), ['worklist', 'accounts', 'comments', 'reports', 'living-report'])
   const view = html.split('<section id="view-worklist"')[1].split('</section>')[0]
   for (const field of ['caption', 'keyword', 'account', 'url', 'source', 'sort', 'since', 'until']) assert.ok(view.includes(`name="${field}"`), field)
   assert.ok(view.includes('value="all" selected') && view.includes('id="worklist-pagination"'))
@@ -238,6 +289,7 @@ test('workbench markup keeps navigation, numeric columns and row checkboxes acce
   // 宽于 1260px 侧栏常驻，否则是抽屉：收起时整块不可见，不参与 Tab 顺序。
   assert.match(css, /@media \(max-width: 1260px\) \{[\s\S]*?\.app-nav \{[\s\S]*?visibility: hidden;[\s\S]*?\.nav-toggle \{ display: inline-flex; \}\s+\}/)
   // 每页最多一个实心主按钮；破坏性操作只用红色描边，不与实心主按钮叠加。
+  // 只统计 view 区段内部：页面之后的弹窗有自己的按钮，不算进任何一页。
   for (const section of html.split('<section id="view-').slice(1)) {
     const view = section.slice(0, section.indexOf('"'))
     const body = section.slice(0, section.indexOf('</section>'))
@@ -408,20 +460,52 @@ test('写请求头优先用桌面壳下发的启动令牌，无桥时回落静�
   assert.equal((app.match(/'X-Douyin-Request':/g) || []).length, 1)
 })
 
-test('采集后端启停入口仅在桥提供控制方法时出现，停止走确认弹窗', async () => {
+test('管道在线时区分采集器离线、托管连接、启动与已连接，关闭托管不妨碍本地创作', async () => {
+  const app = await source('app.js')
+  const block = app.slice(app.indexOf('function setBadge('), app.indexOf('async function loadHealth('))
+  const elements = {}
+  const $ = id => elements[id] ??= { removeAttribute(key) { delete this[key] } }
+  const render = runInNewContext(block + '\n;renderHealth', {
+    $, state: {}, MIN_API_VERSION: 6, document: { querySelector: () => null },
+  })
+  const badge = $('health-badge')
+  for (const [mode, healthy, label] of [
+    ['disabled', false, '采集器离线'], ['external', false, '采集器离线'],
+    ['starting', false, '采集器启动中'], ['managed', false, '采集器连接中'],
+    ['not_configured', false, '未连采集器'], ['failed', false, '采集器启动失败'],
+    ['disabled', true, '在线'], ['external', true, '在线'],
+  ]) {
+    render({ ok: true, apiVersion: 6, collectorDetail: { mode, healthy, restarts: 2 } })
+    assert.equal(badge.textContent, label)
+    assert.match(badge.title, /管道在线/)
+    assert.doesNotMatch(badge.title, /重启中/)
+    if (!healthy) assert.match(badge.title, /仍可在本机创作/)
+    if (mode === 'disabled' && !healthy) assert.match(badge.title, /自动托管已关闭/)
+  }
+  render(null)
+  assert.equal(badge.textContent, '离线')
+  assert.doesNotMatch(badge.title, /仍可在本机创作/)
+})
+
+test('采集后端启停入口只在有 preload 桥时出现，停止走确认弹窗', async () => {
   const app = await source('app.js')
   const html = await source('index.html')
-  // 无桥（独立部署）时控制区完全不渲染，按钮由桥的状态决定显隐。
+  // 无桥（独立部署）时控制区完全不渲染；只读桥（无 stop/setEnabled 方法）时隐藏操作按钮不抛错。
   assert.match(app, /const backendBridge = hostBridge\?\.backend \?\? null/)
+  assert.match(app, /const canControlBackend = typeof backendBridge\?\.stop === 'function' && typeof backendBridge\?\.setEnabled === 'function'/)
   assert.match(app, /if \(!backendBridge\) return/)
-  assert.match(app, /const canControlBackend = typeof backendBridge\?\.stop === 'function'/)
   assert.match(app, /\$\('backend-stop'\)\.hidden = !canControlBackend \|\| !enabled/)
   assert.match(app, /\$\('backend-start'\)\.hidden = !canControlBackend \|\| enabled/)
   // 停止走共用确认弹窗（停止＝停止并停用，重启应用不自动拉起），启动必须是 setEnabled(true)——
   // 停用状态下 start() 会空转。
+  assert.match(app, /if \(canControlBackend\)/)
   assert.match(app, /title: '停止采集后端\？', action: '确认停止'/)
   assert.match(app, /await backendBridge\.stop\(\)/)
   assert.match(app, /await backendBridge\.setEnabled\(true\)/)
+  // 未配置采集器时应明确提示，不误报为重启中。
+  assert.match(app, /detail\?\.mode === 'not_configured'/)
+  assert.match(app, /未配置采集器/)
+  assert.match(app, /未连采集器/)
   // 轮询与手动刷新都带出后端状态，顶栏结构默认隐藏。
   assert.match(app, /const reload = async \(\) => \{ void douyinSession\.refresh\(\); await loadBackendControls\(\); await loadHealth\(\); await loadView\(\) \}/)
   assert.match(app, /await loadBackendControls\(\); await loadHealth\(\)/)
@@ -463,15 +547,7 @@ test('提示条 10 秒自动消失，主容器不再把横幅行拉伸到半屏'
   assert.match(css, /\.app-main \{[^}]*align-content: start/)
 })
 
-test('med studio checklist keeps publish export behind the three operator-filled credentials', async () => {
-  const [html, medStudio] = await Promise.all([source('index.html'), source('med-studio.js')])
-  assert.match(html, /id="studio-credentials-form"/)
-  for (const label of ['机构许可', '医师资格', '医疗广告审查证明']) assert.ok(html.includes(label), label)
-  assert.match(html, /只能保存草稿，不能导出可发布文案/)
-  assert.match(html, /不对接政府部门核验接口/)
-  assert.match(medStudio, /\/studio\/blueprints\/\$\{encodeURIComponent\(btn\.dataset\.exportBp\)\}\/export/)
-  assert.match(medStudio, /data-credential-gate="\$\{gate\.ready \? 'ready' : 'blocked'\}"/)
-})
+
 
 test('作品下载后归入素材库：作品行显示归入状态，归入后按钮变「在素材库」', async () => {
   const app = await source('app.js')
@@ -493,6 +569,10 @@ test('作品下载后归入素材库：作品行显示归入状态，归入后�
   assert.equal(scope.downloadStateTag({}), '')
   const filed = scope.workRow({ aweme_id: '123', caption: '标题', keywords: ['医美'], download: { status: 'completed', file_path: '/tmp/a.mp4' } }, 'worklist')
   assert.match(filed, /已归入素材库/)
+  assert.match(filed, /data-creator-work="123" data-creator-title="标题"/)
+  const untrusted = scope.workRow({ aweme_id: '123', caption: '"<img onerror="unsafe">' }, 'worklist')
+  assert.doesNotMatch(untrusted, /<img/)
+  assert.match(untrusted, /data-creator-title="&quot;&lt;img/)
   assert.match(filed, /data-material-focus="123"/)
   assert.doesNotMatch(filed, /data-download-work/)
   const pending = scope.workRow({ aweme_id: '456', keywords: [] }, 'worklist')
@@ -536,7 +616,150 @@ test('素材库按作品 ID 聚焦：筛选词写回搜索框并定位到那条�
     assert.deepEqual(calls, ['/materials?q=7349107860237864201&offset=0&limit=24'])
     assert.match(elements.get('material-items').innerHTML, /归入的视频/)
     assert.match(elements.get('material-items').innerHTML, /<video /)
+    assert.match(elements.get('material-items').innerHTML, /class="material-tile"/)
+    assert.match(elements.get('material-items').innerHTML, /class="material-cover"/)
+    assert.match(elements.get('material-items').innerHTML, /class="material-hover-overlay"/)
   } finally {
     globalThis.document = previous
   }
+})
+
+test('素材库按采集器观看历史布局与列表视图切换实现，持续报告放入洞察菜单且无内联样式', async () => {
+  const [html, appJs, materialJs, livingHostJs, creativeCss] = await Promise.all([
+    source('index.html'), source('app.js'), source('material-library.js'), source('living-report-host.js'), source('creative.css'),
+  ])
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u
+  for (const content of [html, appJs, materialJs, livingHostJs]) {
+    assert.ok(!emoji.test(content), '页面脚本与模板不得包含 Emoji')
+    assert.ok(!/\sstyle="/i.test(content), '页面脚本与模板不得输出内联 style 属性')
+  }
+  assert.match(html, /id="material-kind-tabs"/)
+  assert.match(html, /class="material-layout-switch"/)
+  assert.match(html, /aria-labelledby="nav-group-insight"[\s\S]*href="#living-report"[^>]*data-view="living-report"[^>]*>[\s\S]*持续报告/)
+  assert.match(html, /id="view-living-report"/)
+  assert.match(appJs, /'living-report': '持续报告'/)
+  assert.match(appJs, /'living-report': '洞察'/)
+  assert.match(appJs, /\['living-report', 'living-report'\]/)
+  assert.match(materialJs, /materialRow\(/)
+  assert.match(materialJs, /materialTile\(/)
+  assert.match(creativeCss, /\.material-cover\b/)
+  assert.match(creativeCss, /\.material-row-wrap\b/)
+})
+
+test('工作台 6 步 SOP、SVG 节奏条与多标杆界面不含 Emoji 或内联样式', async () => {
+  const [html, studioJs, boardJs, cloneJs, creativeCss] = await Promise.all([
+    source('index.html'), source('studio-workflow.js'), source('breakdown-storyboard.js'), source('clone-plan.js'), source('creative.css'),
+  ])
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u
+  for (const content of [html, studioJs, boardJs, cloneJs]) {
+    assert.ok(!emoji.test(content), '新增视图不得包含 Emoji')
+    assert.ok(!/\sstyle="/i.test(content), '新增视图不得输出内联 style 属性')
+  }
+  assert.match(html, /class="sop-rail"/)
+  assert.match(html, /data-studio-panel="benchmark"/)
+  assert.match(html, /id="benchmark-tray"/)
+  assert.match(studioJs, /renderBenchmarkDetail|benchmark_compare/)
+  assert.match(boardJs, /renderCutRhythmBar/)
+  assert.match(creativeCss, /\.sop-rail/)
+})
+
+test('右上角仅展示精简状态徽标，抖音授权在当前工作台弹窗完成且无跳转按钮', async () => {
+  const [html, appJs, sessionJs, stylesCss] = await Promise.all([
+    source('index.html'), source('app.js'), source('douyin-session.js'), source('styles.css'),
+  ])
+  // 精简状态徽标：仅 #health-badge 可见且展示简短状态词，详细状态写入 title；#collector-badge 与 #backend-state-badge 默认 hidden
+  assert.match(html, /id="health-badge"[^>]*>检查中</)
+  assert.match(html, /id="collector-badge"[^>]*hidden/)
+  assert.match(html, /id="backend-state-badge"[^>]*hidden/)
+  assert.match(appJs, /function renderHeaderStatus\(\)/)
+  assert.match(appJs, /badge = \['ok', '在线'\]/)
+  assert.match(appJs, /setBadge\(\$\('health-badge'\), badge\[0\], badge\[1\], details\.join\('\\n'\)\)/)
+
+  // 工作台弹窗内完成抖音授权并同步到采集助手，去掉跳转外部账号管理的按钮
+  assert.doesNotMatch(html, /douyin-session-manage/)
+  assert.doesNotMatch(sessionJs, /\/douyin\/session\/open/)
+  assert.match(html, /id="douyin-session-stage"/)
+  assert.match(sessionJs, /\/douyin\/session\/sources/)
+  assert.match(sessionJs, /\/douyin\/session\/connect/)
+  assert.match(sessionJs, /\/douyin\/session\/qrcode/)
+  assert.match(sessionJs, /\/douyin\/session\/verification/)
+  assert.match(sessionJs, /\/douyin\/session\/confirm/)
+  assert.match(sessionJs, /\/douyin\/session\/cancel/)
+  assert.match(sessionJs, /\/douyin\/session\/activate/)
+  assert.match(stylesCss, /\.douyin-session-dialog\b/)
+  assert.match(stylesCss, /\.douyin-qr-box\b/)
+
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u
+  assert.ok(!emoji.test(sessionJs), 'douyin-session.js 不得包含 Emoji')
+  assert.ok(!/\sstyle="/i.test(sessionJs), 'douyin-session.js 不得输出内联 style 属性')
+})
+
+test('管理设置仅展示外层 DSH 全局模型状态并移除本地 LLM 表单与保存字段', async () => {
+  const settingsJs = await source('settings.js')
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u
+  assert.ok(!emoji.test(settingsJs), 'settings.js 不得包含 Emoji')
+  assert.ok(!/\sstyle="/i.test(settingsJs), 'settings.js 不得输出内联 style 属性')
+  for (const removed of ['name="baseUrl"', 'name="apiKey"', 'name="model"', 'name="enabled"', 'removeKey', 'patch.llm']) {
+    assert.ok(!settingsJs.includes(removed), `settings.js 不应保留本地 LLM 配置项：${removed}`)
+  }
+  const required = ['settings-llm-badge', 'settings-llm-model', 'settings-llm-vision', 'DSH 全局配置']
+  for (const token of required) {
+    assert.ok(settingsJs.includes(token), `settings.js 缺少全局模型展示元素：${token}`)
+  }
+})
+
+test('素材库搜索框样式隔离、爆款拆解分页与详情页双手段区分、全站进度反馈且无 Emoji/内联样式', async () => {
+  const [html, appJs, materialJs, breakdownJs, studioJs, cloneJs, analysisJs, componentsJs, stylesCss, creativeCss] = await Promise.all([
+    source('index.html'), source('app.js'), source('material-library.js'), source('video-breakdown.js'),
+    source('studio-workflow.js'), source('clone-plan.js'), source('work-analysis.js'), source('components.js'),
+    source('styles.css'), source('creative.css'),
+  ])
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u
+  for (const content of [html, appJs, materialJs, breakdownJs, studioJs, cloneJs, analysisJs, componentsJs]) {
+    assert.ok(!emoji.test(content), '脚本与模板不得包含 Emoji')
+    assert.ok(!/\sstyle="/i.test(content), '脚本与模板不得输出内联 style 属性')
+  }
+
+  // 1. 素材库搜索框规则高优先级隔离，防止 styles.css 表单全局规则导致重叠
+  assert.match(creativeCss, /#view-materials #material-filters label\.material-search-box\s*\{/)
+  assert.match(creativeCss, /#view-materials #material-filters \.material-search-box input\[type="search"\]\s*\{/)
+
+  // 2. 爆款拆解列表分页 + 详情页双阶段隔离 + 手段区分文案
+  assert.match(html, /id="breakdown-list-stage"/)
+  assert.match(html, /id="breakdown-list-pager"/)
+  assert.match(html, /id="breakdown-detail-stage"/)
+  assert.match(html, /id="breakdown-method-tabs"/)
+  assert.match(html, /id="breakdown-detail-tabs"/)
+  assert.match(html, /id="breakdown-hook-form"/)
+  assert.match(breakdownJs, /openForMaterial\(/)
+  assert.match(breakdownJs, /openForWork\(/)
+  assert.match(breakdownJs, /AI 爆款拆解/)
+  assert.match(breakdownJs, /Hook 拆解/)
+
+  // 3. 作品列表与作品搜索同时提供 AI 爆款拆解入口，并路由到爆款拆解详情页
+  assert.match(appJs, /data-viral-work=/)
+  assert.match(appJs, /data-hook-work=/)
+  assert.match(appJs, /breakdowns\.openForWork\(/)
+  assert.match(appJs, /onAnalyze:\s*item\s*=>\s*breakdowns\.openForExploreVideo\(item,\s*'ai_viral'\)/)
+  assert.match(breakdownJs, /openForExploreVideo\(/)
+  assert.match(breakdownJs, /works:\s*'返回作品搜索'/)
+  assert.match(breakdownJs, /detailOrigin === 'works'/)
+
+  const [exploreHostJs, exploreBundleJs] = await Promise.all([
+    source('explore-host.js'), source('explore/explore.js'),
+  ])
+  assert.ok(!emoji.test(exploreHostJs), 'explore-host.js 不得包含 Emoji')
+  assert.ok(!/\sstyle="/i.test(exploreHostJs), 'explore-host.js 不得输出内联 style 属性')
+  assert.match(exploreHostJs, /analyzeRecord:/)
+  assert.match(exploreBundleJs, /analyzeRecord/)
+
+  // 4. 全站超长/点击进度条与 LoadingState 过渡动画
+  assert.match(html, /id="global-progress"/)
+  assert.match(stylesCss, /\.global-progress-bar/)
+  assert.match(stylesCss, /\[aria-busy="true"\]::before/)
+  assert.match(stylesCss, /\.loading-panel/)
+  assert.match(componentsJs, /export function LoadingState/)
+  assert.match(cloneJs, /LoadingState\(/)
+  assert.match(analysisJs, /LoadingState\(/)
+  assert.match(studioJs, /LoadingState\(/)
 })

@@ -1,5 +1,5 @@
 // The frame is created only for the search route. No pairing tokens or API keys cross this boundary.
-export function createExploreHost({ request, login, notify, desktop = false, native }) {
+export function createExploreHost({ request, login, notify, onAnalyze, desktop = false, native }) {
   const container = document.getElementById('explore-panel')
   let frame = null, epoch = 0, session = { state: 'loading', workspaceKey: '0' }
   function enter() {
@@ -39,6 +39,12 @@ export function createExploreHost({ request, login, notify, desktop = false, nat
           return { status: error.status || 503, data: { error: error.code || 'explore_failed', message: error.message } }
         }
       },
+      async hotTopics({ category = 'all', refresh = false } = {}, signal) {
+        const qs = new URLSearchParams()
+        if (category && category !== 'all') qs.set('category', category)
+        if (refresh) qs.set('refresh', '1')
+        return request('/explore/hot-topics' + (qs.size ? '?' + qs : ''), { signal })
+      },
       openRecord(value) {
         let url
         try { url = new URL(value) } catch { return }
@@ -52,6 +58,37 @@ export function createExploreHost({ request, login, notify, desktop = false, nat
         return result.downloads || []
       },
       async archiveState(id, signal) { return (await request('/downloads/' + encodeURIComponent(id), { signal })).download },
+      analyzeRecord: typeof onAnalyze === 'function' ? record => {
+        if (!record || typeof record !== 'object') return
+        const rawId = typeof record.workId === 'string' ? record.workId.trim() : ''
+        const workId = /^\d{5,30}$/.test(rawId) ? rawId : ''
+        let url = ''
+        if (typeof record.url === 'string' && record.url.trim()) {
+          try {
+            const parsed = new URL(record.url.trim())
+            if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port &&
+                ['douyin.com', 'www.douyin.com'].includes(parsed.hostname)) {
+              url = parsed.href
+            }
+          } catch { /* ignore invalid url */ }
+        }
+        if (!url && workId) url = `https://www.douyin.com/video/${workId}`
+        if (!workId && !url) return
+        const rawStats = record.stats && typeof record.stats === 'object' ? record.stats : null
+        const stats = rawStats ? {
+          digg_count: Number.isFinite(rawStats.digg_count) ? rawStats.digg_count : null,
+          comment_count: Number.isFinite(rawStats.comment_count) ? rawStats.comment_count : null,
+          collect_count: Number.isFinite(rawStats.collect_count) ? rawStats.collect_count : null,
+          share_count: Number.isFinite(rawStats.share_count) ? rawStats.share_count : null,
+        } : null
+        onAnalyze({
+          workId,
+          url,
+          title: typeof record.title === 'string' ? record.title.slice(0, 500) : '',
+          author: typeof record.author === 'string' ? record.author.slice(0, 120) : '',
+          stats,
+        })
+      } : undefined,
     }
     current.src = '/douyin-pipeline/explore/index.html'
     container.replaceChildren(current)

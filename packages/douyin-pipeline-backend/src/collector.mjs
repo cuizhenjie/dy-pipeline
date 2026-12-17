@@ -200,6 +200,112 @@ export class CollectorClient {
     });
   }
 
+  async #authedJson(method, route, body, timeoutMs, fallbackError, fallbackMessage, signal) {
+    let response = await this.#authed(method, route, body, timeoutMs, { signal });
+    let payload = await this.#decode(response);
+    if (response.status === 401 && payload?.error === "not_paired") {
+      await this.#recoverPairing();
+      response = await this.#authed(method, route, body, timeoutMs, { signal });
+      payload = await this.#decode(response);
+    }
+    if (!response.ok || payload?.error) {
+      throw new CollectorError(payload?.error ?? fallbackError, payload?.message ?? fallbackMessage, response.status);
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new CollectorError("schema_changed", "采集器响应结构异常", 502);
+    }
+    return payload;
+  }
+
+  async readLivingSnapshot({ signal } = {}) {
+    const status = await this.#authedJson("GET", "/v1/status", undefined, 10_000, "collector_status_failed", "采集器账号状态读取失败。", signal);
+    const snapshot = await this.#authedJson("GET", "/v1/records", undefined, 120_000, "living_report_failed", "采集器记录读取失败。", signal);
+    return { status, snapshot };
+  }
+
+  async syncLivingRecords({ mode = "direct", types, signal } = {}) {
+    const routes = { direct: "/v1/experimental/records-direct", full: "/v1/sync", stop: "/v1/sync/stop" };
+    const route = routes[mode];
+    if (!route) throw new CollectorError("invalid_sync_mode", "不支持的读取模式。", 400);
+    let payloadBody;
+    if (mode !== "stop" && types !== undefined) {
+      const allowed = new Set(["watch_history", "liked_videos", "favorite_videos"]);
+      if (!Array.isArray(types) || !types.length || types.some((item) => !allowed.has(item))) {
+        throw new CollectorError("invalid_sync_types", "读取分类无效。", 400);
+      }
+      payloadBody = { types: [...new Set(types)] };
+    }
+    return this.#authedJson("POST", route, payloadBody, 30_000, "living_sync_failed", "触发采集器读取失败。", signal);
+  }
+
+  static #checkAccountId(accountId) {
+    if (accountId === undefined || accountId === null || accountId === "") return null;
+    const text = String(accountId);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(text)) throw new CollectorError("invalid_account_id", "账号编号无效。", 400);
+    return text;
+  }
+
+  static #checkCandidateId(id) {
+    const text = String(id ?? "");
+    if (!/^[0-9a-f-]{36}$/i.test(text)) throw new CollectorError("browser_candidate_invalid", "授权确认编号无效，请重新授权。", 400);
+    return text;
+  }
+
+  async browserSources({ signal } = {}) {
+    return this.#authedJson("GET", "/v1/browser/sources", undefined, 10_000, "browser_sources_failed", "读取采集助手登录方式失败。", signal);
+  }
+
+  async listAccounts({ signal } = {}) {
+    return this.#authedJson("GET", "/v1/accounts", undefined, 10_000, "accounts_list_failed", "读取采集助手账号列表失败。", signal);
+  }
+
+  async activateAccount(accountId, { signal } = {}) {
+    const id = CollectorClient.#checkAccountId(accountId);
+    if (!id) throw new CollectorError("invalid_account_id", "请选择有效的采集助手账号。", 400);
+    return this.#authedJson("POST", `/v1/accounts/${encodeURIComponent(id)}/activate`, {}, 60_000, "account_activate_failed", "切换采集助手账号失败。", signal);
+  }
+
+  async connectBrowserLogin({ browser, fresh = false, accountId, signal } = {}) {
+    const source = String(browser ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{2,40}$/.test(source)) throw new CollectorError("browser_unsupported", "请选择有效的抖音登录方式。", 400);
+    const id = CollectorClient.#checkAccountId(accountId);
+    const route = id ? `/v1/browser/connect?account=${encodeURIComponent(id)}` : "/v1/browser/connect";
+    return this.#authedJson("POST", route, { browser: source, ...(fresh ? { fresh: true } : {}) }, 420_000, "browser_connection_failed", "抖音登录连接未完成，请重试。", signal);
+  }
+
+  async loginQrCode({ signal } = {}) {
+    return this.#authedJson("GET", "/v1/browser/login-qrcode", undefined, 5_000, "qrcode_read_failed", "读取抖音登录二维码失败。", signal);
+  }
+
+  async browserVerification({ signal } = {}) {
+    return this.#authedJson("GET", "/v1/browser/verification", undefined, 5_000, "verification_read_failed", "读取抖音验证状态失败。", signal);
+  }
+
+  async submitBrowserVerification({ action, code = "" }, { signal } = {}) {
+    if (!["choose", "send", "submit"].includes(action)) throw new CollectorError("verification_invalid", "验证操作无效。", 400);
+    const digits = String(code ?? "");
+    if (action === "submit" && !/^\d{4,8}$/.test(digits)) throw new CollectorError("verification_invalid", "验证码要填 4 到 8 位数字。", 400);
+    return this.#authedJson("POST", "/v1/browser/verification", { action, code: digits }, 10_000, "verification_submit_failed", "提交验证码失败。", signal);
+  }
+
+  async showLoginWindow({ signal } = {}) {
+    return this.#authedJson("POST", "/v1/browser/login-window", {}, 5_000, "login_window_unavailable", "无法打开抖音验证窗口。", signal);
+  }
+
+  async confirmBrowserLogin({ id, readPermissions, adopt = false, accountId }, { signal } = {}) {
+    const candidateId = CollectorClient.#checkCandidateId(id);
+    const perms = { videos: Boolean(readPermissions?.videos), chat: Boolean(readPermissions?.chat) };
+    if (!perms.videos && !perms.chat) throw new CollectorError("invalid_read_permissions", "请至少选择一项读取权限。", 400);
+    const targetAccount = CollectorClient.#checkAccountId(accountId);
+    const route = targetAccount ? `/v1/browser/confirm?account=${encodeURIComponent(targetAccount)}` : "/v1/browser/confirm";
+    return this.#authedJson("POST", route, { id: candidateId, readPermissions: perms, ...(adopt ? { adopt: true } : {}) }, 300_000, "browser_confirm_failed", "保存授权凭据到采集助手失败。", signal);
+  }
+
+  async cancelBrowserPending(id, { signal } = {}) {
+    const candidateId = CollectorClient.#checkCandidateId(id);
+    return this.#authedJson("DELETE", "/v1/browser/pending", { id: candidateId }, 10_000, "browser_cancel_failed", "取消授权失败。", signal);
+  }
+
   static pureId(id) {
     const text = String(id ?? "");
     const result = text.startsWith("explore:") ? text.slice(8) : text;

@@ -10,7 +10,7 @@ import { CollectorClient, CollectorError, isDesktopCollector } from './collector
 const execute = promisify(execFile);
 const desktopOrigin = 'http://127.0.0.1:47652';
 const pending = () => ({ state: 'pending', message: '请在采集助手中打开「设置 → 账号」登录抖音并授权读取视频。若首页显示未连接，先点「连接采集器」，再返回本工作台。' });
-const disconnected = () => ({ state: 'disconnected', signedOut: true, message: '已退出本工作台，采集已停用。可使用采集助手当前账号重新登录，或先打开账号管理切换账号。' });
+const disconnected = () => ({ state: 'disconnected', signedOut: true, message: '已退出本工作台，采集已停用。可直接在当前窗口恢复或重新授权抖音账号。' });
 
 export async function preferAvailableCollector(configuredUrl) {
   if (new URL(configuredUrl).port !== '4765') return configuredUrl;
@@ -95,6 +95,38 @@ export class DouyinSession {
     this.account = account ?? (runner?.collector?.cfg ? new CollectorClient({ ...runner.collector.cfg, requestDelayMs: 0 }) : null);
     this.window = window;
     this.attempt = null;
+    this.connectController = null;
+    this.connectingEndpoint = null;
+  }
+
+  #hasActiveWork() {
+    const download = this.db.db.prepare("SELECT 1 FROM media_downloads WHERE status IN ('queued','running') LIMIT 1").get();
+    return Boolean(this.runner.activeJobId || download);
+  }
+
+  async #resolveEndpoint(allowDesktop = true) {
+    if (!this.account) throw new CollectorError('collector_unsupported', '采集器不支持读取登录状态。', 501);
+    let endpoint = this.runner.collector.selectedUrl;
+    if (allowDesktop && !this.#hasActiveWork() && new URL(endpoint).port === '4765' && await isDesktopCollector(desktopOrigin)) {
+      endpoint = desktopOrigin;
+    }
+    this.account.selectEndpoint(endpoint);
+    return endpoint;
+  }
+
+  #adoptAuthorized(endpoint) {
+    if (endpoint && endpoint !== this.runner.collector.selectedUrl && !this.#hasActiveWork()) {
+      this.runner.collector.selectEndpoint(endpoint);
+    }
+    this.db.setDouyinSignedOut(false);
+    this.attempt = null;
+    this.management = null;
+  }
+
+  #ensureSessionClient(endpoint = this.connectingEndpoint || this.runner.collector.selectedUrl) {
+    if (!this.account) throw new CollectorError('collector_unsupported', '采集器不支持读取登录状态。', 501);
+    if (endpoint) this.account.selectEndpoint(endpoint);
+    return endpoint;
   }
 
   async readAccount(allowDesktop = false) {
@@ -175,11 +207,128 @@ export class DouyinSession {
     return { ...await this.localState(), message: '正在打开采集助手账号管理。' };
   }
 
-  cancel() {
+  async sources({ signal } = {}) {
+    const endpoint = await this.#resolveEndpoint(true);
+    const [sourcesRes, accountsRes, session] = await Promise.all([
+      this.account.browserSources({ signal }),
+      this.account.listAccounts({ signal }).catch(() => null),
+      this.status(),
+    ]);
+    return {
+      endpoint,
+      session,
+      sources: Array.isArray(sourcesRes?.sources) ? sourcesRes.sources : [],
+      collectorStatus: sourcesRes?.status ?? null,
+      accounts: Array.isArray(accountsRes?.accounts) ? accountsRes.accounts : [],
+      activeAccountId: accountsRes?.activeId ?? sourcesRes?.status?.account?.id ?? null,
+    };
+  }
+
+  async connect({ browser, fresh = false, accountId, signal } = {}) {
     this.attempt?.controller.abort();
     this.management?.controller.abort();
     this.attempt = null;
     this.management = null;
+    this.connectController?.abort();
+    const endpoint = await this.#resolveEndpoint(true);
+    this.connectingEndpoint = endpoint;
+    const controller = new AbortController();
+    this.connectController = controller;
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    try {
+      const result = await this.account.connectBrowserLogin({
+        browser,
+        fresh: fresh === true,
+        accountId,
+        signal: combined,
+      });
+      return { candidate: result.candidate, endpoint };
+    } finally {
+      if (this.connectController === controller) this.connectController = null;
+    }
+  }
+
+  async qrcode({ signal } = {}) {
+    this.#ensureSessionClient();
+    const result = await this.account.loginQrCode({ signal });
+    return { qrcode: result?.qrcode ?? null };
+  }
+
+  async verification({ signal } = {}) {
+    this.#ensureSessionClient();
+    const result = await this.account.browserVerification({ signal });
+    return { verifying: result?.verifying === true, sms: result?.sms ?? null };
+  }
+
+  async submitVerification({ action, code = '' }, { signal } = {}) {
+    this.#ensureSessionClient();
+    const result = await this.account.submitBrowserVerification({ action, code }, { signal });
+    return { ok: result?.ok === true };
+  }
+
+  async revealLoginWindow({ signal } = {}) {
+    this.#ensureSessionClient();
+    await this.account.showLoginWindow({ signal });
+    return { ok: true };
+  }
+
+  async confirm({ id, readPermissions = { videos: true, chat: false }, adopt = false, accountId }, { signal } = {}) {
+    const endpoint = this.connectingEndpoint || await this.#resolveEndpoint(true);
+    this.#ensureSessionClient(endpoint);
+    const result = await this.account.confirmBrowserLogin({ id, readPermissions, adopt, accountId }, { signal });
+    this.#adoptAuthorized(endpoint);
+    this.connectingEndpoint = null;
+    const session = await this.status();
+    return {
+      ...session,
+      synced: true,
+      collectorStatus: result?.status ?? null,
+      accounts: Array.isArray(result?.accounts) ? result.accounts : [],
+      activeAccountId: result?.activeId ?? null,
+    };
+  }
+
+  async cancelPending({ id } = {}, { signal } = {}) {
+    this.connectController?.abort();
+    this.connectController = null;
+    const endpoint = this.connectingEndpoint || this.runner.collector.selectedUrl;
+    if (id && this.account) {
+      this.#ensureSessionClient(endpoint);
+      await this.account.cancelBrowserPending(id, { signal }).catch(() => {});
+    }
+    this.connectingEndpoint = null;
+    return this.status();
+  }
+
+  async activateAccount({ accountId }, { signal } = {}) {
+    const endpoint = await this.#resolveEndpoint(true);
+    const result = await this.account.activateAccount(accountId, { signal });
+    let session;
+    try {
+      const { endpoint: currentEndpoint, ...account } = await this.readAccount(false);
+      if (account.state === 'connected') {
+        this.#adoptAuthorized(currentEndpoint);
+      }
+      session = account;
+    } catch (error) {
+      session = { state: 'unavailable', message: error.message };
+    }
+    return {
+      ...session,
+      accounts: Array.isArray(result?.accounts) ? result.accounts : [],
+      activeAccountId: result?.activeId ?? accountId,
+      collectorStatus: result?.status ?? null,
+    };
+  }
+
+  cancel() {
+    this.attempt?.controller.abort();
+    this.management?.controller.abort();
+    this.connectController?.abort();
+    this.attempt = null;
+    this.management = null;
+    this.connectController = null;
+    this.connectingEndpoint = null;
   }
   logout() {
     this.cancel();

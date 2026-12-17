@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { openDb } from '../src/db.mjs';
 import { Runner } from '../src/runner.mjs';
 import { CollectorClient, CollectorError, isDesktopCollector } from '../src/collector.mjs';
@@ -103,4 +104,196 @@ test('自动发现仅采纳 DDR 健康协议和未配对响应均匹配的地址
   t.mock.restoreAll();
   t.mock.method(globalThis, 'fetch', async url=>String(url).endsWith('/v1/status') ? Response.json({error:'not_paired'},{status:401}) : Response.json({ok:true,version:1}));
   assert.equal(await isDesktopCollector(client.selectedUrl),true);
+});
+
+test('工作台内授权流程可将凭据与账号状态同步到采集助手并解除退出态', async t => {
+  const { db, runner, config } = setup(t);
+  let pairedCalls = 0;
+  let validToken = 'tok-1';
+  let activeAccountId = 'default';
+  let syncedAccount = null;
+  let pendingCandidate = null;
+  let smsStage = 'choose';
+  let cancelledId = null;
+
+  const mockCollector = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    const send = (status, data) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (url.pathname === '/v1/pairing-code') return send(200, { code: '123456' });
+    if (url.pathname === '/v1/pair') {
+      pairedCalls++;
+      return send(200, { token: validToken });
+    }
+    if (req.headers.authorization !== `Bearer ${validToken}`) return send(401, { error: 'not_paired' });
+    if (req.method === 'GET' && url.pathname === '/v1/status') {
+      return send(200, syncedAccount
+        ? {
+            account: { id: activeAccountId, nickname: syncedAccount.nickname, uid: syncedAccount.uid },
+            browserSource: { mode: 'cdp', browser: syncedAccount.browser, credentials: 'ready' },
+            readPermissions: syncedAccount.readPermissions,
+          }
+        : {
+            account: { id: activeAccountId, nickname: '' },
+            browserSource: { mode: 'cdp', credentials: 'reconnect_required' },
+            readPermissions: { videos: true, chat: false },
+          });
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/browser/sources') {
+      return send(200, {
+        sources: [
+          { id: 'app', label: '应用内登录', available: true, debugging: true },
+          { id: 'chrome', label: 'Chrome', available: true, debugging: false },
+        ],
+        status: { account: { id: activeAccountId, nickname: syncedAccount?.nickname || '' } },
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/accounts') {
+      return send(200, {
+        activeId: activeAccountId,
+        accounts: [
+          { id: 'default', nickname: syncedAccount?.nickname || '默认账号' },
+          { id: 'acct-2', nickname: '二号矩阵' },
+        ],
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/browser/connect') {
+      pendingCandidate = {
+        id: '11111111-1111-4111-8111-111111111111',
+        browser: body.browser,
+        uid: '99887766',
+        nickname: '测试授权号',
+        newAccount: false,
+        adoptable: true,
+        readPermissions: { videos: true, chat: false },
+      };
+      return send(200, { candidate: pendingCandidate });
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/browser/login-qrcode') {
+      return send(200, { qrcode: { image: 'data:image/png;base64,iVBORw0KGgo=', hint: '请扫码确认', verify: false } });
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/browser/verification') {
+      return send(200, { verifying: true, sms: { stage: smsStage, phone: '138****0000', sendLabel: '获取验证码', canSend: true, error: null } });
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/browser/verification') {
+      if (body.action === 'choose') smsStage = 'code';
+      return send(200, { ok: true });
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/browser/login-window') {
+      return send(200, {});
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/browser/confirm') {
+      assert.equal(body.id, pendingCandidate.id);
+      assert.deepEqual(body.readPermissions, { videos: true, chat: true });
+      assert.equal(body.adopt, true);
+      syncedAccount = {
+        uid: pendingCandidate.uid,
+        nickname: pendingCandidate.nickname,
+        browser: pendingCandidate.browser,
+        readPermissions: body.readPermissions,
+      };
+      pendingCandidate = null;
+      return send(200, {
+        activeId: activeAccountId,
+        accounts: [
+          { id: 'default', nickname: syncedAccount.nickname },
+          { id: 'acct-2', nickname: '二号矩阵' },
+        ],
+        status: { account: { id: activeAccountId, nickname: syncedAccount.nickname }, browserSource: { credentials: 'ready' } },
+      });
+    }
+    if (req.method === 'DELETE' && url.pathname === '/v1/browser/pending') {
+      cancelledId = body.id;
+      pendingCandidate = null;
+      return send(200, { ok: true });
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/accounts/acct-2/activate') {
+      activeAccountId = 'acct-2';
+      syncedAccount = { uid: '22223333', nickname: '二号矩阵', browser: 'app', readPermissions: { videos: true, chat: false } };
+      return send(200, {
+        activeId: 'acct-2',
+        accounts: [
+          { id: 'default', nickname: '测试授权号' },
+          { id: 'acct-2', nickname: '二号矩阵' },
+        ],
+        status: { account: { id: 'acct-2', nickname: '二号矩阵' }, browserSource: { credentials: 'ready' } },
+      });
+    }
+    return send(404, { error: 'not_found' });
+  });
+  await once(mockCollector.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => mockCollector.close());
+
+  const collectorUrl = `http://127.0.0.1:${mockCollector.address().port}`;
+  const realCollector = new CollectorClient({ ...config.collector, baseUrl: collectorUrl, requestDelayMs: 0 });
+  const realRunner = new Runner({ collector: realCollector, db, config });
+  const server = startServer({ config, db, runner: realRunner, log: { log() {} } });
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = path => fetch(base + path).then(r => r.json());
+  const post = (path, body = {}) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }).then(async r => ({ status: r.status, body: await r.json() }));
+
+  // 即使此前在工作台点击过退出，工作台内授权与同步仍然可用
+  await post('/douyin/session/logout');
+  assert.equal(db.isDouyinSignedOut(), true);
+
+  const sources = await get('/douyin/session/sources');
+  assert.equal(sources.sources.length, 2);
+  assert.equal(sources.accounts.length, 2);
+  assert.equal(sources.session.signedOut, true);
+
+  const connected = await post('/douyin/session/connect', { browser: 'app', fresh: false, accountId: 'default' });
+  assert.equal(connected.status, 200);
+  assert.equal(connected.body.candidate.nickname, '测试授权号');
+
+  const qr = await get('/douyin/session/qrcode');
+  assert.match(qr.qrcode.image, /^data:image\/png;base64,/);
+
+  const verifyBefore = await get('/douyin/session/verification');
+  assert.equal(verifyBefore.sms.stage, 'choose');
+  assert.equal((await post('/douyin/session/verification', { action: 'choose' })).body.ok, true);
+  assert.equal((await get('/douyin/session/verification')).sms.stage, 'code');
+  assert.equal((await post('/douyin/session/login-window')).status, 200);
+
+  // 模拟采集器令牌失效时的自动重配对
+  validToken = 'tok-2';
+  const confirmed = await post('/douyin/session/confirm', {
+    id: connected.body.candidate.id,
+    readPermissions: { videos: true, chat: true },
+    adopt: true,
+    accountId: 'default',
+  });
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.body.state, 'connected');
+  assert.equal(confirmed.body.name, '测试授权号');
+  assert.equal(confirmed.body.synced, true);
+  assert.equal(db.isDouyinSignedOut(), false);
+  assert.ok(pairedCalls >= 2);
+  assert.deepEqual(syncedAccount, {
+    uid: '99887766',
+    nickname: '测试授权号',
+    browser: 'app',
+    readPermissions: { videos: true, chat: true },
+  });
+
+  // 验证取消挂起授权与切换已保存账号
+  const nextConnect = await post('/douyin/session/connect', { browser: 'chrome' });
+  const cancelled = await post('/douyin/session/cancel', { id: nextConnect.body.candidate.id });
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelledId, nextConnect.body.candidate.id);
+
+  const switched = await post('/douyin/session/activate', { accountId: 'acct-2' });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.body.state, 'connected');
+  assert.equal(switched.body.name, '二号矩阵');
+  assert.equal(switched.body.activeAccountId, 'acct-2');
 });

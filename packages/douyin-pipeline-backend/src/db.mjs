@@ -127,6 +127,33 @@ export function openDb(dataDir) {
       download_id TEXT PRIMARY KEY, work_id TEXT, source_url TEXT NOT NULL, channel TEXT NOT NULL,
       status TEXT NOT NULL, file_path TEXT, file_name TEXT, mime_type TEXT, bytes INTEGER,
       sha256 TEXT, transcript TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS creator_media (
+      download_id TEXT PRIMARY KEY REFERENCES media_downloads(download_id) ON DELETE CASCADE,
+      tags TEXT NOT NULL, rights TEXT NOT NULL);
+    -- 下载失败重试会复用 ID。授权只适用于确认过的文件，替换或重新排队时保留标签并撤回授权。
+    -- 首次合成从 queued/running 到 completed 的写入不会触发该规则。
+    CREATE TRIGGER IF NOT EXISTS creator_reset_replaced_media
+    AFTER UPDATE OF status, file_path, sha256, bytes ON media_downloads
+    WHEN OLD.status='completed' AND (
+      NEW.status<>'completed' OR NEW.file_path IS NOT OLD.file_path
+      OR NEW.sha256 IS NOT OLD.sha256 OR NEW.bytes IS NOT OLD.bytes)
+    BEGIN
+      UPDATE creator_media SET rights='reference' WHERE download_id=OLD.download_id;
+    END;
+    CREATE TABLE IF NOT EXISTS creator_brand (
+      id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, profile TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS creator_projects (
+      id TEXT PRIMARY KEY, revision INTEGER NOT NULL, draft TEXT NOT NULL,
+      output_id TEXT, output_revision INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS creator_templates (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, tags TEXT NOT NULL,
+      payload TEXT NOT NULL, source TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS creator_jobs (
+      id TEXT PRIMARY KEY, project_id TEXT, kind TEXT NOT NULL, status TEXT NOT NULL,
+      progress INTEGER NOT NULL DEFAULT 0, stage TEXT, error TEXT, result TEXT, payload TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT);
+    CREATE INDEX IF NOT EXISTS idx_creator_jobs_project ON creator_jobs(project_id, created_at DESC);
     CREATE TABLE IF NOT EXISTS collector_download_files (
       owner TEXT NOT NULL, job_id TEXT NOT NULL, file_index INTEGER NOT NULL,
       download_id TEXT NOT NULL UNIQUE REFERENCES media_downloads(download_id) ON DELETE CASCADE,
@@ -147,14 +174,6 @@ export function openDb(dataDir) {
       ad_review_certificate TEXT NOT NULL DEFAULT '',
       attested_at TEXT,
       updated_at TEXT);
-    CREATE INDEX IF NOT EXISTS idx_works_author ON works(author_sec_uid);
-    CREATE INDEX IF NOT EXISTS idx_works_dirty ON works(bitable_dirty);
-    CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_id,parent_cid);
-    CREATE INDEX IF NOT EXISTS idx_stats_aweme ON work_stats_history(aweme_id,captured_at);
-    CREATE INDEX IF NOT EXISTS idx_jobs_time ON collect_jobs(started_at);
-    CREATE INDEX IF NOT EXISTS idx_soyoung_cat ON soyoung_items(category,kind);
-    CREATE INDEX IF NOT EXISTS idx_downloads_work ON media_downloads(work_id,created_at);
-    CREATE INDEX IF NOT EXISTS idx_blueprints_kind ON ai_blueprints(kind,created_at);
     CREATE TABLE IF NOT EXISTS media_assets (
       asset_id TEXT PRIMARY KEY, title TEXT NOT NULL,
       source TEXT NOT NULL CHECK(source IN ('own_finished','authorized_grant')),
@@ -163,12 +182,31 @@ export function openDb(dataDir) {
       tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_assets_project ON media_assets(soyoung_slug, created_at);
     CREATE INDEX IF NOT EXISTS idx_assets_auth ON media_assets(authorization_status, created_at);
+    CREATE TABLE IF NOT EXISTS explore_search_history (
+      query TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'videos',
+      search_count INTEGER NOT NULL DEFAULT 1,
+      last_result_count INTEGER,
+      first_searched_at TEXT NOT NULL,
+      last_searched_at TEXT NOT NULL,
+      PRIMARY KEY (query, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_works_author ON works(author_sec_uid);
+    CREATE INDEX IF NOT EXISTS idx_works_dirty ON works(bitable_dirty);
+    CREATE INDEX IF NOT EXISTS idx_comments_work ON comments(work_id,parent_cid);
+    CREATE INDEX IF NOT EXISTS idx_stats_aweme ON work_stats_history(aweme_id,captured_at);
+    CREATE INDEX IF NOT EXISTS idx_jobs_time ON collect_jobs(started_at);
+    CREATE INDEX IF NOT EXISTS idx_soyoung_cat ON soyoung_items(category,kind);
+    CREATE INDEX IF NOT EXISTS idx_downloads_work ON media_downloads(work_id,created_at);
+    CREATE INDEX IF NOT EXISTS idx_blueprints_kind ON ai_blueprints(kind,created_at);
+    CREATE INDEX IF NOT EXISTS idx_explore_search_recent ON explore_search_history(last_searched_at DESC);
   `);
   function column(table, name, definition) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(row => row.name === name)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
     }
   }
+  column('creator_projects', 'output_job_id', 'TEXT');
   column('video_breakdowns', 'frame_count', 'INTEGER');
   column('video_breakdowns', 'use_vision', 'INTEGER NOT NULL DEFAULT 0');
   column('works', 'cover_url', 'TEXT');
@@ -212,6 +250,10 @@ export function openDb(dataDir) {
   const now = () => new Date().toISOString();
   const flags = value => Array.isArray(value) ? [...new Set(value.map(String))].sort() : String(value || '').split(',').filter(Boolean);
   const parse = (text, fallback) => { if (text == null) return fallback; try { return JSON.parse(text); } catch { return fallback; } };
+  function decorateAsset(row) {
+    if (!row) return null;
+    return { ...row, tags: parse(row.tags, []) };
+  }
   let depth = 0;
   const transaction = fn => {
     const savepoint = `nested_${depth++}`;
@@ -225,10 +267,6 @@ export function openDb(dataDir) {
       throw error;
     } finally { depth--; }
   };
-  function decorateAsset(row) {
-    if (!row) return null;
-    return { ...row, tags: parse(row.tags, []) };
-  }
   function catalogFilter({ kind, category, q }) {
     const sql = [], values = [];
     if (kind && kind !== 'all') { sql.push('kind=?'); values.push(kind); }
@@ -290,10 +328,20 @@ export function openDb(dataDir) {
     return { sql: sql.length ? ` WHERE ${sql.join(' AND ')}` : '', values };
   }
   function accountQuery(f) {
-    const conditions=[],values=[];
-    if(f.source && f.source!=='all'){conditions.push('EXISTS(SELECT 1 FROM work_sources s WHERE s.work_id=w.aweme_id AND s.source=?)');values.push(f.source);}
-    if(f.q){conditions.push('(a.sec_uid=? OR a.douyin_id=? OR a.nickname LIKE ?)');values.push(f.q,f.q,`%${f.q}%`);}
-    return {sql:`FROM accounts a JOIN works w ON w.author_sec_uid=a.sec_uid ${conditions.length?'WHERE '+conditions.join(' AND '):''} GROUP BY a.sec_uid`,values};
+    const scoped = Boolean(f.source && f.source !== 'all');
+    const joinClause = scoped
+      ? 'LEFT JOIN works w ON w.author_sec_uid=a.sec_uid AND EXISTS(SELECT 1 FROM work_sources s WHERE s.work_id=w.aweme_id AND s.source=?)'
+      : 'LEFT JOIN works w ON w.author_sec_uid=a.sec_uid';
+    const conditions = [], values = scoped ? [f.source] : [];
+    if (scoped) {
+      conditions.push('(w.aweme_id IS NOT NULL OR (a.source=? AND NOT EXISTS(SELECT 1 FROM works w2 WHERE w2.author_sec_uid=a.sec_uid)))');
+      values.push(f.source);
+    }
+    if (f.q) {
+      conditions.push('(a.sec_uid=? OR a.douyin_id=? OR a.nickname LIKE ?)');
+      values.push(f.q, f.q, `%${f.q}%`);
+    }
+    return { sql: `FROM accounts a ${joinClause} ${conditions.length ? 'WHERE ' + conditions.join(' AND ') : ''} GROUP BY a.sec_uid`, values };
   }
   function commentQuery(f) {
     const conditions=[],values=[];
@@ -343,14 +391,16 @@ export function openDb(dataDir) {
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(aweme_id) DO UPDATE SET
           url=COALESCE(excluded.url,url), author_sec_uid=COALESCE(excluded.author_sec_uid,author_sec_uid),
           author_nickname=COALESCE(excluded.author_nickname,author_nickname),caption=COALESCE(excluded.caption,caption),
-          published_at=COALESCE(excluded.published_at,published_at),play_count=excluded.play_count,digg_count=excluded.digg_count,
-          comment_count=excluded.comment_count,collect_count=excluded.collect_count,share_count=excluded.share_count,
+          published_at=COALESCE(excluded.published_at,published_at),media_type=COALESCE(excluded.media_type,media_type),
+          duration_seconds=COALESCE(excluded.duration_seconds,duration_seconds),play_count=COALESCE(excluded.play_count,play_count),
+          digg_count=COALESCE(excluded.digg_count,digg_count),comment_count=COALESCE(excluded.comment_count,comment_count),
+          collect_count=COALESCE(excluded.collect_count,collect_count),share_count=COALESCE(excluded.share_count,share_count),
           source=CASE WHEN works.source='internal' OR excluded.source='internal' THEN 'internal' ELSE 'external' END,
           keyword=COALESCE(works.keyword,excluded.keyword),last_collected_at=excluded.last_collected_at,bitable_dirty=1,
           cover_url=COALESCE(excluded.cover_url,cover_url),play_url=COALESCE(excluded.play_url,play_url),
           music_title=COALESCE(excluded.music_title,music_title),topics=COALESCE(excluded.topics,topics)`)
           .run(id, video.url ?? `https://www.douyin.com/video/${id}`, video.authorProfile?.id ?? null,
-            video.authorProfile?.name ?? null, video.title ?? null, video.publishedAt ?? null,
+            video.authorProfile?.name ?? video.author ?? null, video.title ?? null, video.publishedAt ?? null,
             video.mediaType ?? null, video.durationSeconds ?? null, s.playCount ?? null, s.diggCount ?? null,
             s.commentCount ?? null, s.collectCount ?? null, s.shareCount ?? null, source, keyword, time, time,
             video.coverUrl ?? null, playUrl, video.musicTitle ?? null, topicsJson);
@@ -388,6 +438,10 @@ export function openDb(dataDir) {
     setWorkCollection(id, { status, flags: issues = [], jobId = null }) {
       db.prepare(`INSERT INTO work_collection VALUES (?,?,?,?,?) ON CONFLICT(work_id) DO UPDATE SET
         status=excluded.status,flags=excluded.flags,job_id=excluded.job_id,captured_at=excluded.captured_at`)
+        .run(String(id), status, JSON.stringify(flags(issues)), jobId, now());
+    },
+    ensureWorkCollection(id, { status, flags: issues = [], jobId = null }) {
+      db.prepare('INSERT OR IGNORE INTO work_collection VALUES (?,?,?,?,?)')
         .run(String(id), status, JSON.stringify(flags(issues)), jobId, now());
     },
     insertJob(type, target, status = 'running', params = null) {
@@ -478,9 +532,9 @@ export function openDb(dataDir) {
     knownCommentIds(id) { return new Set(db.prepare('SELECT cid FROM comments WHERE work_id=?').all(String(id)).map(r => r.cid)); },
     listAccounts(f={}) {
       const q=accountQuery(f);
-      return db.prepare(`SELECT a.*,count(*) AS works_count,sum(w.digg_count) AS digg_count,sum(w.comment_count) AS comment_count,sum(w.share_count) AS share_count,
+      return db.prepare(`SELECT a.*,count(w.aweme_id) AS works_count,sum(w.digg_count) AS digg_count,sum(w.comment_count) AS comment_count,sum(w.share_count) AS share_count,
         count(w.digg_count) AS known_digg_count,count(w.comment_count) AS known_comment_count,count(w.share_count) AS known_share_count,
-        max(w.last_collected_at) AS last_collected_at ${q.sql} ORDER BY a.sec_uid LIMIT ? OFFSET ?`).all(...q.values,f.limit??30,f.offset??0);
+        COALESCE(max(w.last_collected_at), a.last_seen_at) AS last_collected_at ${q.sql} ORDER BY a.sec_uid LIMIT ? OFFSET ?`).all(...q.values,f.limit??30,f.offset??0);
     },
     countAccounts(f={}) { const q=accountQuery(f);return db.prepare(`SELECT count(*) AS n FROM (SELECT a.sec_uid ${q.sql})`).get(...q.values).n; },
     queryComments(f={}) {
@@ -640,12 +694,19 @@ export function openDb(dataDir) {
       const row = db.prepare('SELECT * FROM ai_blueprints WHERE blueprint_id=?').get(String(id));
       return row ? { ...row, payload: parse(row.payload, {}) } : null;
     },
-    listBlueprints({ kind, workId, limit = 50 } = {}) {
+    countBlueprints({ kind, workId } = {}) {
       const sql = [], values = [];
       if (kind && kind !== 'all') { sql.push('kind=?'); values.push(kind); }
       if (workId) { sql.push('work_id=?'); values.push(String(workId)); }
       const clause = sql.length ? `WHERE ${sql.join(' AND ')}` : '';
-      return db.prepare(`SELECT * FROM ai_blueprints ${clause} ORDER BY created_at DESC LIMIT ?`).all(...values, limit)
+      return db.prepare(`SELECT COUNT(*) AS total FROM ai_blueprints ${clause}`).get(...values).total;
+    },
+    listBlueprints({ kind, workId, limit = 50, offset = 0 } = {}) {
+      const sql = [], values = [];
+      if (kind && kind !== 'all') { sql.push('kind=?'); values.push(kind); }
+      if (workId) { sql.push('work_id=?'); values.push(String(workId)); }
+      const clause = sql.length ? `WHERE ${sql.join(' AND ')}` : '';
+      return db.prepare(`SELECT * FROM ai_blueprints ${clause} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...values, limit, offset)
         .map(row => ({ ...row, payload: parse(row.payload, {}) }));
     },
     deleteBlueprint(id) {
@@ -752,6 +813,32 @@ export function openDb(dataDir) {
       if (!existing) return { deleted: false, asset_id: String(id) };
       db.prepare('DELETE FROM media_assets WHERE asset_id=?').run(String(id));
       return { deleted: true, asset_id: String(id) };
+    },
+    recordExploreSearch(query, { kind = 'videos', resultCount = null } = {}) {
+      const cleaned = String(query ?? '').trim();
+      if (!cleaned || cleaned.length > 100 || /[\u0000-\u001f]/u.test(cleaned)) return null;
+      if (/^https?:\/\//i.test(cleaned) || /douyin\.com\//i.test(cleaned) || /^\d{15,30}$/u.test(cleaned)) return null;
+      const safeKind = kind === 'users' ? 'users' : 'videos';
+      const count = Number.isInteger(resultCount) && resultCount >= 0 ? resultCount : null;
+      const time = now();
+      db.prepare(`INSERT INTO explore_search_history (query,kind,search_count,last_result_count,first_searched_at,last_searched_at)
+        VALUES (?,?,1,?,?,?)
+        ON CONFLICT(query,kind) DO UPDATE SET
+          search_count = explore_search_history.search_count + 1,
+          last_result_count = COALESCE(excluded.last_result_count, explore_search_history.last_result_count),
+          last_searched_at = excluded.last_searched_at`)
+        .run(cleaned, safeKind, count, time, time);
+      return db.prepare('SELECT * FROM explore_search_history WHERE query=? AND kind=?').get(cleaned, safeKind);
+    },
+    listExploreSearchHistory(limit = 50) {
+      const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+      return db.prepare('SELECT * FROM explore_search_history ORDER BY last_searched_at DESC, search_count DESC LIMIT ?').all(safeLimit);
+    },
+    listWorkKeywordStats(limit = 100) {
+      const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+      return db.prepare(`SELECT wk.word, COUNT(*) AS matched_works, MAX(w.digg_count) AS top_digg, MAX(wk.first_seen_at) AS last_seen_at
+        FROM work_keywords wk JOIN works w ON w.aweme_id = wk.work_id
+        GROUP BY wk.word ORDER BY matched_works DESC, COALESCE(top_digg, 0) DESC LIMIT ?`).all(safeLimit);
     },
   };
   api.prepare = (...args) => db.prepare(...args);

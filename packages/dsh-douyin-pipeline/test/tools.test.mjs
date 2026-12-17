@@ -181,72 +181,12 @@ test('task control tool sends exact empty JSON requests and cannot clear global 
   assert.equal(calls.length,4)
 })
 
-test('asset library tool only sends owned-asset fields and refuses download-shaped ids before network', async t => {
-  const blocked = await fakeFetch(t)
-  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'asset_create', title: '别人的成片', source: 'download' }))
-  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'asset_create', title: '本院成片', source: 'own_finished', downloadId: 'x' }))
-  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'clone_plan', assetIds: 'not-a-uuid' }))
-  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'asset_update', id: 'download-1', authorizationStatus: 'authorized' }))
-  assert.equal(blocked.length, 0)
-
-  environment(t, 'PIPELINE_BASE_URL', 'http://127.0.0.1:4770')
-  const calls = await fakeFetch(t)
-  await byName.douyin_med_studio.execute({
-    action: 'asset_create',
-    title: '本院热玛吉面诊成片',
-    source: 'own_finished',
-    authorizationStatus: 'authorized',
-    soyoungSlug: 'thermage-flx',
-    filePath: '/library/own-thermage.mp4',
-    tags: '口播,面诊',
-  })
-  assert.equal(calls[0].options.method, 'POST')
-  assert.equal(calls[0].url, 'http://127.0.0.1:4770/assets')
-  assert.deepEqual(JSON.parse(calls[0].options.body), {
-    title: '本院热玛吉面诊成片',
-    source: 'own_finished',
-    authorizationStatus: 'authorized',
-    soyoungSlug: 'thermage-flx',
-    filePath: '/library/own-thermage.mp4',
-    tags: ['口播', '面诊'],
-  })
-  const assetId = '11111111-1111-1111-1111-111111111111'
-  await byName.douyin_med_studio.execute({ action: 'clone_plan', persona: 'doctor_ip', soyoungSlug: 'thermage-flx', assetIds: assetId })
-  assert.deepEqual(JSON.parse(calls[1].options.body), { persona: 'doctor_ip', soyoungSlug: 'thermage-flx', assetIds: [assetId] })
-  assert.match(calls[1].url, /\/studio\/clone-plan$/)
-})
-
 test('task control propagates global collection pause without a second request',async t=>{
   environment(t,'PIPELINE_BASE_URL','http://127.0.0.1:4770')
   const calls=await fakeFetch(t,()=>new Response('{"error":"global_collection_paused","message":"平台采集暂停"}',{status:409}))
   await assert.rejects(()=>byName.douyin_job_control.execute({id:'task-1',action:'resume'}),error=>error.status===409)
   assert.equal(calls.length,1)
   assert.match(calls[0].url,/\/jobs\/task-1\/resume$/)
-})
-
-test('med studio publish export is separate from draft generation and surfaces the credential gate', async t => {
-  environment(t, 'PIPELINE_BASE_URL', 'http://127.0.0.1:4770')
-  const calls = await fakeFetch(t, url => {
-    if (String(url).endsWith('/export')) {
-      return new Response(JSON.stringify({ error: 'credentials_incomplete', message: '未齐备时只能保存草稿，不能导出或标记为可发布文案。' }), { status: 403 })
-    }
-    return new Response(JSON.stringify({ gate: { ready: false } }), { status: 200 })
-  })
-  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'export_copy' }), /蓝图 ID/)
-  assert.equal(calls.length, 0)
-  await assert.rejects(
-    () => byName.douyin_med_studio.execute({ action: 'export_copy', id: '11111111-1111-4111-8111-111111111111' }),
-    error => error.status === 403 && /只能保存草稿/.test(error.message),
-  )
-  assert.equal(calls[0].options.method, 'POST')
-  assert.equal(calls[0].url, 'http://127.0.0.1:4770/studio/blueprints/11111111-1111-4111-8111-111111111111/export')
-  await byName.douyin_med_studio.execute({ action: 'credentials_save', institutionLicense: '医许-测试-1001' })
-  assert.equal(calls[1].options.method, 'POST')
-  assert.equal(calls[1].url, 'http://127.0.0.1:4770/studio/credentials')
-  assert.deepEqual(JSON.parse(calls[1].options.body), { institutionLicense: '医许-测试-1001' })
-  await byName.douyin_med_studio.execute({ action: 'credentials_get' })
-  assert.equal(calls[2].options.method, 'GET')
-  assert.equal(calls[2].url, 'http://127.0.0.1:4770/studio/credentials')
 })
 
 test('waited jobs report terminated honestly and paused as incomplete',async t=>{
@@ -256,4 +196,30 @@ test('waited jobs report terminated honestly and paused as incomplete',async t=>
   assert.equal((await byName.douyin_refresh.execute({scope:'internal'})).ok,false)
   status='paused'
   assert.match((await byName.douyin_refresh.execute({scope:'internal'})).output,/尚未完成/)
+})
+
+test('benchmark_compare, export_html, and douyin_video_watch validate inputs and route cleanly', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'douyin-watch-export-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  environment(t, 'PIPELINE_EXPORT_DIR', dir)
+  environment(t, 'PIPELINE_BASE_URL', 'http://127.0.0.1:4770')
+  const calls = await fakeFetch(t, url => {
+    const u = String(url)
+    if (u.endsWith('/export.html')) return new Response('<!doctype html><html><body>OK</body></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })
+    if (u.endsWith('/VIDEO.md')) return new Response('# 视频拆解\n镜头 1', { status: 200, headers: { 'Content-Type': 'text/markdown' } })
+    return new Response(JSON.stringify({ ok: true, blueprint: { blueprint_id: 'bp-1' } }), { status: 200 })
+  })
+  await assert.rejects(() => byName.douyin_med_studio.execute({ action: 'benchmark_compare', workIds: '7400000000000000101' }))
+  await byName.douyin_med_studio.execute({ action: 'benchmark_compare', workIds: '7400000000000000101, 7400000000000000102', persona: 'consultant_ip' })
+  assert.match(calls.at(-1).url, /\/studio\/benchmark-compare$/)
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), { workIds: ['7400000000000000101', '7400000000000000102'], persona: 'consultant_ip' })
+
+  const exported = await byName.douyin_med_studio.execute({ action: 'export_html', id: '33333333-3333-4333-8333-333333333333' })
+  assert.match(exported.output, /\.html$/)
+
+  await assert.rejects(() => byName.douyin_video_watch.execute({ action: 'submit' }))
+  await byName.douyin_video_watch.execute({ action: 'submit', url: 'https://www.douyin.com/video/7400000000000000101' })
+  assert.match(calls.at(-1).url, /\/breakdowns$/)
+  const md = await byName.douyin_video_watch.execute({ action: 'markdown', id: '44444444-4444-4444-8444-444444444444' })
+  assert.match(md.output, /镜头 1/)
 })

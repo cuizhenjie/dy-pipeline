@@ -1,6 +1,7 @@
-import { Badge, Reason, EmptyState, Table, enhanceForms, StatCard, Modal, beginBusy, setDisabled, JobControls, jobAvailableActions, jobConfirmation, createJobOperationGate, readJobOrMissing, isJobControlCode, jobTimePoint, TaskItemLabel, formatTimestamp, CommentCard, taskItemWorkId, statusLabel } from './components.js'
+import { Badge, Reason, EmptyState, LoadingState, Table, enhanceForms, StatCard, Modal, beginBusy, setDisabled, JobControls, jobAvailableActions, jobConfirmation, createJobOperationGate, readJobOrMissing, isJobControlCode, jobTimePoint, TaskItemLabel, formatTimestamp, CommentCard, taskItemWorkId, statusLabel } from './components.js'
 import { createExchange } from './exchange.js'
 import { createExploreHost } from './explore-host.js'
+import { createLivingReportHost } from './living-report-host.js'
 import { createDouyinSession } from './douyin-session.js'
 import { createSettings } from './settings.js'
 import { createMaterialLibrary } from './material-library.js'
@@ -14,10 +15,10 @@ import { reportHash, matchReport } from './router.js'
 const $ = id => document.getElementById(id)
 const API = '/douyin-pipeline/api'
 // 工作台依赖的管道接口版本：低于它时新页面会命中 not_found，需要重启管道服务。
-const MIN_API_VERSION = 5
-const state = { view: 'overview', reportRevision: 0, dialogRevision: 0, reportDispose: null, requests: new Set(), stopped: false, pollBusy: false, errorOffline: false, overviewKey: null, commentWorkId: null, revisions: {} }
-const names = { materials: '素材库', breakdowns: '爆款拆解', overview: '概览', soyoung: '医美百科词库', matrix: '作品导入', tasks: '采集任务', settings: '管理设置', accounts: '博主列表', comments: '评论列表', works: '作品搜索', worklist: '作品列表', studio: 'AI 选题与拆解', reports: '报告库', report: '交互内容复盘' }
-const groups = { materials: '创作', breakdowns: '创作', overview: '', works: '采集', worklist: '洞察', matrix: '采集', tasks: '采集', accounts: '洞察', comments: '洞察', reports: '洞察', report: '洞察', studio: '创作', soyoung: '创作', settings: '管理' }
+const MIN_API_VERSION = 6
+const state = { view: 'overview', reportRevision: 0, dialogRevision: 0, reportDispose: null, requests: new Set(), stopped: false, pollBusy: false, errorOffline: false, overviewKey: null, commentWorkId: null, revisions: {}, healthSummary: null, backendSummary: null }
+const names = { materials: '素材库', breakdowns: '爆款拆解', overview: '企业自媒体工作台', soyoung: '医美百科词库', matrix: '作品导入', tasks: '采集任务', settings: '管理设置', accounts: '博主列表', comments: '评论列表', works: '作品搜索', worklist: '作品列表', studio: '医美选题与拆解', reports: '报告库', report: '交互内容复盘', 'living-report': '持续报告' }
+const groups = { materials: '创作', breakdowns: '创作', overview: '', works: '采集', worklist: '洞察', matrix: '采集', tasks: '采集', accounts: '洞察', comments: '洞察', reports: '洞察', report: '洞察', 'living-report': '洞察', studio: '创作', soyoung: '创作', settings: '管理' }
 const types = { keyword_search: '关键词搜索', link_import: '矩阵链接导入', refresh: '互动与评论刷新' }
 const ticket = key => (state.revisions[key] = (state.revisions[key] || 0) + 1)
 const current = (key, value) => !state.stopped && state.revisions[key] === value
@@ -40,14 +41,78 @@ hostBridge?.workbenchWriteToken?.().then(token => { if (typeof token === 'string
 const jobCache = new Map(), jobGate = createJobOperationGate()
 let jobDetailId = null, jobIntent = null
 const exchange = createExchange({ request, withBusy, announce, reportError, showView: navigate, askConfirmComment })
-const exploreHost = createExploreHost({ request, desktop: Boolean(hostBridge), native: hostBridge, login: () => $('douyin-account').click(), notify: announce })
-const douyinSession = createDouyinSession({ request, withBusy, announce, onChange: exploreHost.update })
+const exploreHost = createExploreHost({ request, desktop: Boolean(hostBridge), native: hostBridge, login: () => $('douyin-account').click(), notify: announce, onAnalyze: item => breakdowns.openForExploreVideo(item, 'ai_viral') })
+const livingReportHost = createLivingReportHost({ request, login: () => $('douyin-account').click(), notify: announce, getTheme: () => document.body.dataset.theme || 'light' })
+const douyinSession = createDouyinSession({ request, withBusy, announce, onChange: value => { exploreHost.update(value); livingReportHost.update(value) }, onAuthorized: () => { void loadHealth() } })
 const settings = createSettings({ request, withBusy, announce })
 const analysis = createWorkAnalysis({ request, withBusy, announce, reportError, api: API })
 const clonePlan = createClonePlan({ request, withBusy, announce, reportError })
-const breakdowns = createVideoBreakdown({ request, withBusy, reportError, showView: navigate, onAnalyzeWork: analysis.openForWork, onClonePlan: clonePlan.open, api: API })
-const materials = createMaterialLibrary({ request, withBusy, announce, reportError, openConfirm, onAnalyze: breakdowns.fromMaterial, onAnalyzeWork: analysis.openForWork, api: API })
 const medStudio = createMedStudio({ request, withBusy, announce, reportError, showView: navigate })
+const benchmarkSelection = new Set()
+function syncBenchmarkTray() {
+  const tray = $('benchmark-tray')
+  if (tray) {
+    tray.hidden = benchmarkSelection.size === 0
+    if ($('benchmark-tray-count')) $('benchmark-tray-count').textContent = `已加入标杆对照 ${benchmarkSelection.size} / 5 条`
+  }
+  document.querySelectorAll('button[data-benchmark-toggle]').forEach(btn => {
+    const active = benchmarkSelection.has(btn.dataset.benchmarkToggle)
+    btn.textContent = active ? '移出对照' : '加入对照'
+    btn.setAttribute('aria-pressed', String(active))
+  })
+}
+const addAndOpenBenchmark = workId => {
+  if (workId) {
+    if (benchmarkSelection.size >= 5 && !benchmarkSelection.has(workId)) announce('对照池最多 5 条作品，已为你打开多标杆对照。')
+    else benchmarkSelection.add(workId)
+    syncBenchmarkTray()
+  }
+  return withBusy($('benchmark-tray-go'), () => medStudio.openBenchmarkCompare([...benchmarkSelection]))
+}
+const breakdowns = createVideoBreakdown({ onCreate: openCreator, request, withBusy, announce, reportError, showView: navigate, onAnalyzeWork: analysis.openForWork, onClonePlan: clonePlan.open, onBenchmarkAdd: addAndOpenBenchmark, onUseHookForPlan: (bp, idx) => medStudio.openPlanFromHook(bp, idx), api: API })
+const materials = createMaterialLibrary({ onCreate: openCreator, request, withBusy, announce, reportError, openConfirm, onAnalyze: breakdowns.openForMaterial, onAnalyzeWork: analysis.openForWork, api: API })
+
+// 工作区只挂载一次。页面切换仅暂停它，采集状态轮询单独更新，保留未保存的编辑。
+let creator = null
+function openCreator(intent) {
+  navigate('overview', { creatorIntent: intent })
+}
+async function enterCreator(intent) {
+  const revision = ticket('creator')
+  if (!creator) {
+    const root = $('creator-root')
+    try {
+      const { mountCreator } = await import('./creator.js')
+      if (!current('creator', revision) || state.view !== 'overview') return
+      creator = mountCreator(root, {
+        api: API, request, navigate, announce,
+        login: () => $('douyin-account').click(),
+        openMaterial: item => breakdowns.openForMaterial(item, 'ai_viral', { origin: 'overview' }),
+      })
+    } catch (error) {
+      if (!current('creator', revision) || state.view !== 'overview') return
+      root.textContent = '创作工作区加载失败，请刷新页面或更新工作台插件。其他功能可从导航打开。'
+      throw error
+    }
+  }
+  await creator.enter(intent)
+}
+function leaveCreator() {
+  ticket('creator')
+  creator?.leave()
+}
+
+let interactiveOps = 0
+function beginProgress() {
+  interactiveOps++
+  const bar = $('global-progress')
+  if (bar) bar.hidden = false
+}
+function endProgress() {
+  interactiveOps = Math.max(0, interactiveOps - 1)
+  const bar = $('global-progress')
+  if (bar && interactiveOps === 0) bar.hidden = true
+}
 
 // 提示条 10 秒自动消失：announce 重置计时；手动关闭也清计时器，避免把之后的新提示提前关掉。
 let noticeTimer = null
@@ -65,9 +130,9 @@ function reportError(error) {
   state.errorOffline = error.code === 'pipeline_unreachable' || error.code === 'network'
 }
 function showVersionBanner(detail) { $('version-detail').textContent = detail; $('version-banner').hidden = false }
-const outdatedText = version => `管道服务仍是 ${version || '旧版本'}，需要更新以使用采集助手在线作品搜索及视频解析，相关页面会提示接口不存在。请重启管道服务（桌面端可重启应用），再点「已重启，重新检测」。`
+const outdatedText = version => `管道服务仍是 ${version || '旧版本'}，品牌项目和视频合成需要新版服务。请更新并重启管道或桌面应用，再点「已重启，重新检测」。`
 // 404 按业务码给出可执行的下一步；not_found 表示管道进程早于当前代码启动。
-const missingText = { work_not_found: '作品不存在或已删除。', job_not_found: '任务不存在或已删除。', report_not_found: '这份快照不存在或已被删除。', comment_not_found: '评论记录不存在或已删除。', download_not_found: '下载任务不存在或已删除。', blueprint_not_found: '拆解记录不存在或已删除。', writeback_not_found: '回传记录不存在或已删除。', asset_not_found: '素材不存在，下载任务不能当作素材库条目。' }
+const missingText = { work_not_found: '作品不存在或已删除。', job_not_found: '任务不存在或已删除。', report_not_found: '这份快照不存在或已被删除。', comment_not_found: '评论记录不存在或已删除。', download_not_found: '下载任务不存在或已删除。', blueprint_not_found: '拆解记录不存在或已删除。', writeback_not_found: '回传记录不存在或已删除。' }
 function failureText(result, code, status) {
   if (code === 'global_collection_paused') return '平台采集仍暂停：请先在采集器完成人工登录或验证，再解除全局暂停，然后恢复此任务。'
   if (code === 'not_found') return result.message || '管道服务未提供该接口：管道进程版本过旧，请重启管道服务后重试。'
@@ -89,7 +154,16 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   }
   try {
     let result
-    try { result = await response.json() } catch { throw new Error('服务返回了无法识别的响应，请检查管道版本。') }
+    const rawText = await response.text()
+    try { result = JSON.parse(rawText) } catch {
+      if (response.status === 502 || /Harness proxy failed/i.test(rawText)) {
+        throw Object.assign(new Error('本地代理请求超时或连接中断（502），请稍后重试。'), { status: response.status, code: 'proxy_failed' })
+      }
+      if (response.status === 503 || /Harness unavailable/i.test(rawText)) {
+        throw Object.assign(new Error('本地服务正在启动或重启中（503），请稍候重试。'), { status: response.status, code: 'service_unavailable' })
+      }
+      throw new Error('服务返回了无法识别的响应，请检查管道版本。')
+    }
     const code = result?.error || result?.code
     if (!response.ok) {
       if (response.status === 404 && code === 'not_found') showVersionBanner(outdatedText(result.pipelineVersion))
@@ -101,8 +175,9 @@ async function request(path, { method = 'GET', body, signal } = {}) {
 async function withBusy(button, fn) {
   const release = beginBusy(button)
   if (!release) return
+  beginProgress()
   try { await fn() } catch (error) { reportError(error) }
-  finally { release() }
+  finally { endProgress(); release() }
 }
 
 function data(form) { return Object.fromEntries([...new FormData(form)].filter(([, value]) => String(value).trim() !== '').map(([key, value]) => [key, String(value).trim()])) }
@@ -115,7 +190,7 @@ function validateRange(values) {
 let suppressHash = false
 // 视图路由表：地址栏片段 → 视图名（含旧书签 #keywords 的兼容）。地址栏是不可信输入，
 // 这里只拿它与固定字面量做比较，查不到就不切换：传给视图函数的永远是表里的常量。
-const routes = Object.freeze([['overview', 'overview'], ['soyoung', 'soyoung'], ['matrix', 'matrix'], ['tasks', 'tasks'], ['settings', 'settings'], ['accounts', 'accounts'], ['comments', 'comments'], ['works', 'works'], ['worklist', 'worklist'], ['studio', 'studio'], ['materials', 'materials'], ['breakdowns', 'breakdowns'], ['reports', 'reports'], ['keywords', 'works']])
+const routes = Object.freeze([['overview', 'overview'], ['soyoung', 'soyoung'], ['matrix', 'matrix'], ['tasks', 'tasks'], ['settings', 'settings'], ['accounts', 'accounts'], ['comments', 'comments'], ['works', 'works'], ['worklist', 'worklist'], ['studio', 'studio'], ['materials', 'materials'], ['breakdowns', 'breakdowns'], ['reports', 'reports'], ['living-report', 'living-report'], ['keywords', 'works']])
 function parseHash() {
   const raw = location.hash.slice(1)
   if (!raw) return { view: 'overview' }
@@ -125,9 +200,10 @@ function parseHash() {
   if (raw.startsWith('report/')) return { view: 'report' }
   return null
 }
-function showView(view, { load = true, focus = false } = {}) {
+function showView(view, { load = true, focus = false, creatorIntent } = {}) {
   if (!names[view]) return
   setNav(false)
+  if (state.view === 'overview' && view !== 'overview') leaveCreator()
   if (state.view === 'breakdowns' && view !== 'breakdowns') breakdowns.leave()
   if (state.view !== view) {
     state.overviewKey = null
@@ -138,6 +214,8 @@ function showView(view, { load = true, focus = false } = {}) {
   }
   if (view === 'works') exploreHost.enter()
   else exploreHost.leave()
+  if (view === 'living-report') livingReportHost.enter()
+  else livingReportHost.leave()
   state.view = view
   document.querySelectorAll('.view').forEach(section => { section.hidden = section.id !== `view-${view}` })
   document.querySelectorAll('a.nav-link[data-view]').forEach(link => link.dataset.view === (view === 'report' ? 'reports' : view) ? link.setAttribute('aria-current', 'page') : link.removeAttribute('aria-current'))
@@ -146,14 +224,17 @@ function showView(view, { load = true, focus = false } = {}) {
   const heading = view !== 'report' ? $(`view-${view}`)?.querySelector('h1') : null
   if (focus && heading) { heading.setAttribute('tabindex', '-1'); heading.focus() }
   else window.scrollTo(0, 0)
-  if (load) loadView().catch(reportError)
+  if (load) {
+    beginProgress()
+    loadView(creatorIntent).catch(reportError).finally(endProgress)
+  }
 }
 // 页内跳转由这里切换视图并把地址栏同步成可回退的记录；随后的 hashchange 不再重复加载。
-function navigate(view, { load = true } = {}) {
+function navigate(view, { load = true, creatorIntent } = {}) {
   if (!names[view]) return
   const target = `#${view}`
   if (location.hash !== target) { suppressHash = true; location.hash = target }
-  showView(view, { load, focus: true })
+  showView(view, { load, focus: true, creatorIntent })
 }
 function route({ focus = false } = {}) {
   const target = parseHash()
@@ -161,7 +242,7 @@ function route({ focus = false } = {}) {
   if (target.view === 'report') openReport().catch(reportError)
   else showView(target.view, { focus })
 }
-async function loadView() {
+async function loadView(creatorIntent) {
   switch (state.view) {
     case 'accounts': case 'comments': return exchange.load(state.view)
     case 'settings': return settings.load()
@@ -169,17 +250,44 @@ async function loadView() {
     case 'studio': return medStudio.loadStudio()
     case 'materials': return materials.load()
     case 'breakdowns': return breakdowns.load()
-    case 'overview': return loadOverview()
+    case 'overview': return Promise.all([enterCreator(creatorIntent), loadOverview()])
     case 'works': return douyinSession.refresh()
     case 'worklist': return loadWorkResults('worklist')
     case 'tasks': return loadTasks()
     case 'reports': return loadReports()
+    case 'living-report': return Promise.all([douyinSession.refresh(), livingReportHost.refresh()])
     default: return loadHealth()
   }
 }
 
 /* ---------- 服务状态：管道版本握手 + 采集器托管状态 ---------- */
 function setBadge(node, tone, text, title = '') { node.className = tone ? `badge ${tone}` : 'badge'; node.textContent = text; if (title) node.title = title; else node.removeAttribute('title') }
+function renderHeaderStatus() {
+  const health = state.healthSummary
+  const backend = state.backendSummary
+  let badge = ['neutral', '检查中']
+  const details = []
+  if (backend?.enabled === false) {
+    badge = ['neutral', '已停用']
+  } else if (!health) {
+    badge = ['neutral', '检查中']
+  } else if (!health.online) {
+    badge = ['bad', backend?.enabled ? '已停止' : '离线']
+  } else if (health.outdated) {
+    badge = ['warn', '需重启']
+  } else if (!health.healthy) {
+    badge = health.collectorBadge
+  } else {
+    badge = ['ok', '在线']
+  }
+  if (health) {
+    details.push(`管道：${health.pipelineText}`)
+    details.push(`采集器：${health.collectorText}${health.hint ? `（${health.hint}）` : ''}`)
+  }
+  if (backend) details.push(`采集后端：${backend.text}`)
+  if (health?.outdatedDetail) details.push(health.outdatedDetail)
+  setBadge($('health-badge'), badge[0], badge[1], details.join('\n'))
+}
 function renderHealth(result) {
   const online = result?.ok === true
   // 错误横幅只靠用户点关闭才隐藏。上一条是「连不上管道」而现在已经连上（停止后重启、崩溃后自动拉起）时，
@@ -190,22 +298,38 @@ function renderHealth(result) {
   const detail = result?.collectorDetail
   const known = Boolean(detail && typeof detail.mode === 'string')
   const healthy = online && (known ? detail.healthy === true : result.collector === 'ok')
-  const pipeline = !online ? ['bad', '管道不可达'] : outdated ? ['warn', `管道 ${version || '版本过旧'} · 需重启`] : ['', version ? `管道 ${version}` : '管道在线']
-  let collector
+  const pipeline = !online ? ['bad', '管道不可达'] : outdated ? ['warn', '管道版本过旧 · 需重启'] : ['', '管道在线']
+  // disabled 只表示管道没有托管采集器。外部采集助手仍可能在线，历史重启次数也不代表正在重启。
+  let collector, collectorBadge
   if (!online) collector = ['', '采集器状态未知']
   else if (healthy) collector = ['', { managed: '采集器已托管', external: '采集器为外部实例' }[detail?.mode] || '采集器可达']
   else if (detail?.mode === 'failed') collector = ['bad', '采集器启动失败']
-  else collector = ['warn', known ? '采集器重启中' : '采集器不可达']
-  const hint = [typeof detail?.hint === 'string' ? detail.hint : '', Number(detail?.restarts) > 0 ? `已自动重启 ${Number(detail.restarts)} 次` : ''].filter(Boolean).join('；')
-  setBadge($('health-badge'), pipeline[0], pipeline[1], outdated ? outdatedText(version) : '本机管道服务')
+  else if (detail?.mode === 'not_configured') {
+    collector = ['warn', '未配置采集器']
+    collectorBadge = ['warn', '未连采集器']
+  } else if (detail?.mode === 'starting') collector = ['warn', '采集器启动中']
+  else if (detail?.mode === 'managed') collector = ['warn', '采集器连接中']
+  else collector = ['warn', '采集器离线']
+  const guidance = !online || healthy ? '' : detail?.mode === 'disabled'
+    ? '自动托管已关闭，仍可在本机创作。如需查看实时热点或采集作品，请先启动采集助手。'
+    : '仍可在本机创作。查看实时热点和采集作品需要连接采集助手。'
+  const hint = [typeof detail?.hint === 'string' ? detail.hint : '', Number(detail?.restarts) > 0 ? `已自动重启 ${Number(detail.restarts)} 次` : '', guidance].filter(Boolean).join('；')
+  state.healthSummary = {
+    online, outdated, healthy, collectorBadge: collectorBadge || collector,
+    pipelineText: pipeline[1],
+    collectorText: collector[1],
+    hint,
+    outdatedDetail: outdated ? outdatedText(version) : '',
+  }
   setBadge($('collector-badge'), collector[0], collector[1], hint)
+  renderHeaderStatus()
   document.querySelector('[data-status-dot]')?.setAttribute('data-state', !online ? 'bad' : healthy ? 'ok' : 'warn')
   $('version-banner').hidden = !outdated
   if (outdated) showVersionBanner(outdatedText(version))
   $('paused-banner').hidden = !result?.collection?.paused
   const signedOut = result?.collection?.reason === 'douyin_signed_out'
   $('resume-collection').hidden = signedOut
-  $('pause-reason').textContent = signedOut ? '请点击右上角「抖音登录」，连接工作台账号后继续采集。' : result?.collection?.reason ? `${explainCode(result.collection.reason)}。人工处理后可解除本地暂停。` : '请在采集助手中完成登录或平台验证；解除本地暂停不会绕过平台验证，也不会自动提交新任务。'
+  $('pause-reason').textContent = signedOut ? '请点击右上角「抖音登录」，在当前工作台完成授权后继续采集。' : result?.collection?.reason ? `${explainCode(result.collection.reason)}。人工处理后可解除本地暂停。` : '请在工作台右上角「抖音登录」中完成授权或平台验证；解除本地暂停不会绕过平台验证，也不会自动提交新任务。'
 }
 async function loadHealth() {
   loadBackendControls()
@@ -230,11 +354,15 @@ function renderJobRows(jobs, compact = false) {
   }
   return jobs.map(job => { const point = jobTimePoint(job); return `<tr><td><strong>${esc(types[job.type] || job.type)}</strong><small>${esc(job.target || '')}</small><small class="mono job-id" title="${esc(job.job_id)}">${esc(job.job_id)}</small></td><td>${badge(job.status)}${notes(job)}</td><td class="num">${num(job.works_found)} / ${num(job.works_kept)} / ${num(job.comments_collected)}</td><td class="cell-time">${time(job.started_at)}<small>${point.label} <span class="nowrap">${point.value}</span></small></td><td><div class="cell-actions"><button data-job="${esc(job.job_id)}">详情</button>${works(job)}${JobControls(job, jobGate.has(job.job_id))}</div></td></tr>` }).join('')
 }
-async function loadOverview() {
+$('overview-collection').addEventListener('toggle', event => {
+  if (event.currentTarget.open && state.view === 'overview') loadOverview().catch(reportError)
+})
+async function loadOverview(health = null) {
+  if (!$('overview-collection').open) return health || loadHealth()
   const revision = ticket('overview')
-  const [health, all, internal, external, recent] = await Promise.all([loadHealth(), request('/works?source=all&limit=1'), request('/works?source=internal&limit=1'), request('/works?source=external&limit=1'), request('/jobs?limit=5')])
+  const [summary, all, internal, external, recent] = await Promise.all([health || loadHealth(), request('/works?source=all&limit=1'), request('/works?source=internal&limit=1'), request('/works?source=external&limit=1'), request('/jobs?limit=5')])
   if (state.view !== 'overview' || !current('overview', revision)) return
-  const cards = [[all.total, '唯一作品', '同一作品只计一次'], [internal.total, '内部矩阵', '通过链接导入'], [external.total, '外部发现', '通过关键词搜索'], [health.keywords, '启用关键词', '采集任务的发现入口']]
+  const cards = [[all.total, '唯一作品', '同一作品只计一次'], [internal.total, '内部矩阵', '通过链接导入'], [external.total, '外部发现', '通过关键词搜索'], [summary.keywords, '启用关键词', '采集任务的发现入口']]
   const metricKey = JSON.stringify(cards)
   // 数值没变就不重绘，避免每 10 秒轮询时整块闪动。
   if (state.overviewKey !== metricKey) { state.overviewKey = metricKey; $('overview-stats').innerHTML = cards.map(([value, label, description]) => StatCard({ value, label, description })).join('') }
@@ -285,7 +413,8 @@ function workRow(work, view) {
   const materialButton = filed
     ? `<button data-material-focus="${esc(work.aweme_id)}">在素材库</button>`
     : `<button data-download-work="${esc(work.aweme_id)}">下载素材</button>`
-  return `<tr><td class="cell-copy"><span class="mono">${esc(work.aweme_id)}</span><p>${esc(work.caption || '无文案')}</p><small>发布 ${time(work.published_at)}</small>${view === 'worklist' ? `<small>${esc((work.sources?.length ? work.sources : [work.source]).map(sourceName).join(' · '))}</small>` : ''}</td><td><strong>${esc(work.author_nickname || '未知昵称')}</strong><small>${work.douyin_id ? `@${esc(work.douyin_id)}` : '抖音号未获取'}</small></td><td><div class="tags">${downloadStateTag(work)}${keywords.map(word => `<span class="tag">${esc(word)}</span>`).join('')}</div></td><td class="num">${num(work.digg_count)} / ${num(work.comment_count)} / ${num(work.share_count)} / ${num(work.collect_count)}</td><td><div class="cell-actions"><button data-work-detail="${esc(work.aweme_id)}">详情</button><button data-hook-work="${esc(work.aweme_id)}">Hook 拆解</button><button data-clone-work="${esc(work.aweme_id)}" data-clone-title="${esc((work.caption || '').slice(0, 30) || '抖音视频')}">克隆</button>${materialButton}${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">原作品<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>` : ''}<button class="danger" data-del-work="${esc(work.aweme_id)}" data-work-title="${esc((work.caption || '').slice(0, 30))}">删除</button></div></td></tr>`
+  const isBench = typeof benchmarkSelection !== 'undefined' && benchmarkSelection.has(work.aweme_id)
+  return `<tr><td class="cell-copy"><span class="mono">${esc(work.aweme_id)}</span><p>${esc(work.caption || '无文案')}</p><small>发布 ${time(work.published_at)}</small>${view === 'worklist' ? `<small>${esc((work.sources?.length ? work.sources : [work.source]).map(sourceName).join(' · '))}</small>` : ''}</td><td><strong>${esc(work.author_nickname || '未知昵称')}</strong><small>${work.douyin_id ? `@${esc(work.douyin_id)}` : '抖音号未获取'}</small></td><td><div class="tags">${downloadStateTag(work)}${keywords.map(word => `<span class="tag">${esc(word)}</span>`).join('')}</div></td><td class="num">${num(work.digg_count)} / ${num(work.comment_count)} / ${num(work.share_count)} / ${num(work.collect_count)}</td><td><div class="cell-actions"><button data-work-detail="${esc(work.aweme_id)}">详情</button><button type="button" data-creator-work="${esc(work.aweme_id)}" data-creator-title="${esc((work.caption || '').slice(0, 120))}">转为选题</button><button type="button" data-viral-work="${esc(work.aweme_id)}">AI 爆款拆解</button><button type="button" data-hook-work="${esc(work.aweme_id)}">Hook 拆解</button><button type="button" data-benchmark-toggle="${esc(work.aweme_id)}" aria-pressed="${isBench ? 'true' : 'false'}">${isBench ? '移出对照' : '加入对照'}</button><button data-clone-work="${esc(work.aweme_id)}" data-clone-title="${esc((work.caption || '').slice(0, 30) || '抖音视频')}">医美克隆方案</button>${materialButton}${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">原作品<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>` : ''}<button class="danger" data-del-work="${esc(work.aweme_id)}" data-work-title="${esc((work.caption || '').slice(0, 30))}">删除</button></div></td></tr>`
 }
 
 function emptyWorkMessage(filters, view) {
@@ -348,7 +477,7 @@ for (const [view, page] of Object.entries(workPages)) {
 }
 async function openWorkDetail(id) {
   const revision = ++state.dialogRevision
-  openDetail('作品详情', '<div class="empty">正在读取作品数据…</div>')
+  openDetail('作品详情', LoadingState('正在读取作品数据…'))
   let work
   try { work = await request(`/works/${encodeURIComponent(id)}`) }
   catch (error) {
@@ -361,7 +490,7 @@ async function openWorkDetail(id) {
   const keywords = work.keywords || (work.keyword ? [work.keyword] : [])
   const filed = work?.download?.status === 'completed' && work.download.file_path && work.download.available !== false
   const fields = [['作品 ID', work.aweme_id], ['标准链接', work.url || '未获取'], ['发布账号', `${work.douyin_id || '?'}（${work.author_nickname || '未知昵称'}）`], ['发布时间', time(work.published_at)], ['文案', work.caption || '无文案'], ['点赞 / 评论 / 分享 / 收藏', `${num(work.digg_count)} / ${num(work.comment_count)} / ${num(work.share_count)} / ${num(work.collect_count)}`], ['播放量', work.play_count ?? '未获取'], ['来源', (work.sources || []).map(sourceName).join(' + ') || sourceName(work.source)], ['命中关键词', keywords.join('、') || '无'], ['首次采集', time(work.first_collected_at)], ['最近更新', time(work.last_collected_at)], ['采集完整性', flagList(work.incomplete_flags).map(explainCode).join('；') || '完整'], ['素材归入', work.download ? (filed ? '已归入素材库' : DOWNLOAD_STATE[work.download.status]?.label || work.download.status) : '尚未下载']]
-  openDetail('作品详情', `<div class="comment-toolbar"><button data-comments="${esc(work.aweme_id)}">查看本地评论（${num(work.comment_count)}）</button><button data-analysis-work="${esc(work.aweme_id)}">作品分析</button>${filed ? `<button data-material-focus="${esc(work.aweme_id)}">在素材库</button>` : ''}${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">原作品<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>` : ''}</div><dl class="detail-dl">${fields.map(([key, value]) => `<dt>${key}</dt><dd>${esc(String(value))}</dd>`).join('')}</dl>`)
+  openDetail('作品详情', `<div class="comment-toolbar"><button data-comments="${esc(work.aweme_id)}">查看本地评论（${num(work.comment_count)}）</button><button type="button" data-creator-work="${esc(work.aweme_id)}" data-creator-title="${esc((work.caption || '').slice(0, 120))}">转为选题</button><button type="button" data-viral-work="${esc(work.aweme_id)}">AI 爆款拆解</button><button type="button" data-hook-work="${esc(work.aweme_id)}">Hook 拆解</button><button data-analysis-work="${esc(work.aweme_id)}">作品分析</button>${filed ? `<button data-material-focus="${esc(work.aweme_id)}">在素材库</button>` : ''}${url ? `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">原作品<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>` : ''}</div><dl class="detail-dl">${fields.map(([key, value]) => `<dt>${key}</dt><dd>${esc(String(value))}</dd>`).join('')}</dl>`)
 }
 function openDetail(title, body) {
   $('detail-title').textContent = title
@@ -372,7 +501,7 @@ async function loadJob(id, silent = false) {
   jobDetailId = id
   const focusedAction = silent ? document.activeElement?.dataset?.jobAction : null
   const revision = ++state.dialogRevision
-  if (!silent) openDetail('任务详情', '<div class="empty">正在读取任务…</div>')
+  if (!silent) openDetail('任务详情', LoadingState('正在读取任务明细…'))
   const job = await readJobOrMissing(request, id)
   if (revision !== state.dialogRevision || jobDetailId !== id) return
   if (!job) {
@@ -391,7 +520,7 @@ async function loadComments(id) {
   state.commentWorkId = id
   jobDetailId = null
   const revision = ++state.dialogRevision
-  openDetail('作品评论', '<div class="empty">正在读取本地评论…</div>')
+  openDetail('作品评论', LoadingState('正在读取本地评论…'))
   const result = await request(`/works/${encodeURIComponent(id)}/comments`)
   if (revision !== state.dialogRevision) return
   const comments = result.comments || []
@@ -438,7 +567,7 @@ async function openReport() {
   const revision = ++state.reportRevision
   state.reportDispose?.(); state.reportDispose = null
   $('report-export').removeAttribute('href')
-  $('report-stage').innerHTML = '<div class="empty">正在读取固定快照…</div>'
+  $('report-stage').innerHTML = LoadingState('正在读取固定快照…', '正在加载不可变作品指标与评论统计快照。')
   let snapshot
   try {
     const { reports = [] } = await request('/reports')
@@ -598,7 +727,6 @@ $('confirm-ok').addEventListener('click', event => withBusy(event.currentTarget,
 
 /* ---------- 采集后端控制：桌面壳里有桥才显示，启停走 preload 桥 ---------- */
 const backendBridge = hostBridge?.backend ?? null
-// 共享桥只提供只读状态；启停是特权操作，桌面端不再把它暴露给同源 iframe。
 const canControlBackend = typeof backendBridge?.stop === 'function' && typeof backendBridge?.setEnabled === 'function'
 function renderBackendControls(status) {
   if (!backendBridge) return
@@ -606,8 +734,11 @@ function renderBackendControls(status) {
   const enabled = status?.enabled !== false
   const running = enabled && Boolean(status?.pipeline?.healthy)
   const badgeEl = $('backend-state-badge')
-  badgeEl.textContent = !enabled ? '采集后端已停用' : running ? '采集后端运行中' : '采集后端已停止'
+  const text = !enabled ? '采集后端已停用' : running ? '采集后端运行中' : '采集后端已停止'
+  badgeEl.textContent = text
   badgeEl.dataset.state = !enabled ? 'disabled' : running ? 'running' : 'stopped'
+  state.backendSummary = { enabled, running, text }
+  renderHeaderStatus()
   $('backend-stop').hidden = !canControlBackend || !enabled
   $('backend-start').hidden = !canControlBackend || enabled
 }
@@ -615,12 +746,12 @@ async function loadBackendControls() {
   if (!backendBridge) return
   try { renderBackendControls(await backendBridge.status()) } catch { /* 桥不可用时保持原状，不打扰页面 */ }
 }
-if (backendBridge && canControlBackend) {
+if (canControlBackend) {
   // 停止走桥的语义是「停止并停用」（重启应用后不会自动拉起），仍走确认弹窗；
   // 对应地，启动必须是 setEnabled(true)：停用状态下 start() 会直接空转。
   $('backend-stop').addEventListener('click', () => openConfirm({
     title: '停止采集后端？', action: '确认停止',
-    helper: '停止并停用后采集页面暂不可用，可在这里重新启动。',
+    helper: '停用后无法保存项目或合成视频，请先保存草稿，等待合成结束。可在这里重新启动。',
     description: '将停止本机采集管道与采集器进程并停用后端。已采集的数据保留；重启应用后不会自动拉起，需在顶栏重新启动。',
     flow: async () => {
       await backendBridge.stop()
@@ -670,9 +801,26 @@ $('close-error').addEventListener('click', () => { $('error-banner').hidden = tr
 $('detail-close').addEventListener('click', () => detailModal.close())
 $('detail-dialog').addEventListener('close', () => { jobDetailId = null; state.commentWorkId = null; state.dialogRevision++ })
 
+$('benchmark-tray-go')?.addEventListener('click', event => withBusy(event.currentTarget, () => medStudio.openBenchmarkCompare([...benchmarkSelection])))
+$('benchmark-tray-clear')?.addEventListener('click', () => { benchmarkSelection.clear(); syncBenchmarkTray() })
+
 document.addEventListener('click', event => {
-  const target = event.target.closest('button[data-view],button[data-job],button[data-job-works],button[data-comments],button[data-report],button[data-work-detail],button[data-hook-work],button[data-download-work],button[data-material-focus],button[data-analysis-work],button[data-clone-work],button[data-del-work],button[data-del-comment],button[data-del-work-comments],button[data-del-report]')
+  const navBreakdown = event.target.closest('a.nav-link[data-view="breakdowns"]')
+  if (navBreakdown && state.view === 'breakdowns') {
+    event.preventDefault()
+    void breakdowns.openList({ refresh: true }).catch(reportError)
+    return
+  }
+  const target = event.target.closest('button[data-view],button[data-job],button[data-job-works],button[data-comments],button[data-report],button[data-work-detail],button[data-creator-work],button[data-viral-work],button[data-hook-work],button[data-benchmark-toggle],button[data-download-work],button[data-material-focus],button[data-analysis-work],button[data-clone-work],button[data-del-work],button[data-del-comment],button[data-del-work-comments],button[data-del-report]')
   if (!target) return
+  if (target.dataset.benchmarkToggle) {
+    const id = target.dataset.benchmarkToggle
+    if (benchmarkSelection.has(id)) benchmarkSelection.delete(id)
+    else if (benchmarkSelection.size >= 5) return announce('多标杆对照池最多加入 5 条作品。')
+    else benchmarkSelection.add(id)
+    syncBenchmarkTray()
+    return
+  }
   if (target.dataset.view) return navigate(target.dataset.view)
   if (target.dataset.job) return withBusy(target, () => loadJob(target.dataset.job))
   // 关键词任务的历史作品由洞察中的本地列表展示。
@@ -687,9 +835,17 @@ document.addEventListener('click', event => {
   }
   if (target.dataset.comments) return withBusy(target, () => loadComments(target.dataset.comments))
   if (target.dataset.workDetail) return withBusy(target, () => openWorkDetail(target.dataset.workDetail))
-  if (target.dataset.hookWork) return withBusy(target, () => medStudio.openHookForWork(target.dataset.hookWork))
-  if (target.dataset.analysisWork) return analysis.openForWork(target.dataset.analysisWork)
-  if (target.dataset.cloneWork) return clonePlan.open({ workId: target.dataset.cloneWork, workTitle: target.dataset.cloneTitle })
+  if (target.dataset.creatorWork) return openCreator({ workId: target.dataset.creatorWork, title: target.dataset.creatorTitle })
+  if (target.dataset.viralWork) {
+    if ($('detail-dialog').open) { state.dialogRevision++; detailModal.close() }
+    return withBusy(target, () => breakdowns.openForWork(target.dataset.viralWork, 'ai_viral', { origin: 'worklist' }))
+  }
+  if (target.dataset.hookWork) {
+    if ($('detail-dialog').open) { state.dialogRevision++; detailModal.close() }
+    return withBusy(target, () => breakdowns.openForWork(target.dataset.hookWork, 'hook', { origin: 'worklist' }))
+  }
+  if (target.dataset.analysisWork) return withBusy(target, () => analysis.openForWork(target.dataset.analysisWork))
+  if (target.dataset.cloneWork) return withBusy(target, () => clonePlan.open({ workId: target.dataset.cloneWork, workTitle: target.dataset.cloneTitle }))
   if (target.dataset.downloadWork) return withBusy(target, () => materials.enqueue({ workId: target.dataset.downloadWork }))
   if (target.dataset.materialFocus) {
     // 详情弹窗开着时先关掉，否则跳过去看到的还是弹窗盖住的旧页面。
@@ -734,7 +890,10 @@ window.addEventListener('resize', () => { if (getComputedStyle($('nav-toggle')).
 $('skip-content').addEventListener('click', () => { setNav(false); $('main-content').focus(); $('main-content').scrollIntoView() })
 
 /* ---------- 主题跟随宿主 ---------- */
-function applyTheme(scheme) { document.body.dataset.theme = scheme === 'dark' ? 'dark' : 'light' }
+function applyTheme(scheme) {
+  document.body.dataset.theme = scheme === 'dark' ? 'dark' : 'light'
+  livingReportHost.setTheme(document.body.dataset.theme)
+}
 const prefersDark = window.matchMedia('(prefers-color-scheme: dark)')
 let hostTheme = false
 applyTheme(prefersDark.matches ? 'dark' : 'light')
@@ -752,7 +911,7 @@ async function poll() {
   if (state.stopped || state.pollBusy || document.hidden) return
   state.pollBusy = true
   void douyinSession.refresh()
-  try { await loadBackendControls(); await loadHealth(); if (state.view === 'tasks') await loadTasks(); if (state.view === 'overview') await loadOverview(); if (state.view === 'materials' && materials.isDownloading()) await materials.load(); if (state.view === 'breakdowns' && breakdowns.isActive()) await breakdowns.poll(); if (jobDetailId && $('detail-dialog').open && !jobGate.has(jobDetailId)) await loadJob(jobDetailId, true) }
+  try { await loadBackendControls(); const health = await loadHealth(); if (state.view === 'tasks') await loadTasks(); if (state.view === 'overview') await loadOverview(health); if (state.view === 'materials' && materials.isDownloading()) await materials.load(); if (state.view === 'breakdowns' && breakdowns.isActive()) await breakdowns.poll(); if (jobDetailId && $('detail-dialog').open && !jobGate.has(jobDetailId)) await loadJob(jobDetailId, true) }
   catch (error) { reportError(error) }
   finally { state.pollBusy = false }
 }
@@ -763,7 +922,8 @@ schedulePoll()
 const visibility = () => { if (!document.hidden) poll() }
 document.addEventListener('visibilitychange', visibility)
 window.addEventListener('pagehide', () => {
-  exploreHost.leave(); state.stopped = true; materials.dispose(); breakdowns.leave(); douyinSession.dispose(); exchange.dispose(); clearTimeout(timer); state.reportDispose?.(); detailModal.dispose(); confirmModal.dispose(); jobModal.dispose()
+  creator?.dispose()
+  exploreHost.leave(); livingReportHost.leave(); state.stopped = true; materials.dispose(); breakdowns.leave(); douyinSession.dispose(); exchange.dispose(); clearTimeout(timer); state.reportDispose?.(); detailModal.dispose(); confirmModal.dispose(); jobModal.dispose()
   state.requests.forEach(controller => controller.abort()); state.requests.clear()
   window.removeEventListener('message', hostMessage); window.removeEventListener('hashchange', onHashChange); document.removeEventListener('visibilitychange', visibility); prefersDark.removeEventListener('change', localTheme)
 }, { once: true })

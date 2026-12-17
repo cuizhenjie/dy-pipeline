@@ -79,6 +79,7 @@ export function resolveDdrLaunch({ config, env = process.env, projectRoot }) {
   if (env.PIPELINE_DDR_HOME) homes.push(env.PIPELINE_DDR_HOME);
   if (env.DDR_HOME) homes.push(env.DDR_HOME);
   if (projectRoot) {
+    homes.push(path.resolve(projectRoot, "..", "ddr"));
     homes.push(path.resolve(projectRoot, "..", "douyin-data-review-research", "DouyinDataReview"));
     homes.push(path.resolve(projectRoot, "..", "DouyinDataReview"));
   }
@@ -184,6 +185,7 @@ export class CollectorSupervisor {
     this.pidReport = "";
     const child = spawn(process.execPath, [this.wrapperPath, JSON.stringify(this.launch)], {
       cwd: this.projectRoot,
+      windowsHide: true,
       // 不 detached：与管道同进程组，管道退出时 stdin EOF 会让包装进程带走采集器。
       stdio: ["pipe", "pipe", "pipe"],
       env: process.env,

@@ -91,6 +91,7 @@ export function explainCode(code) {
     unknown_time: '发布时间无法确认', unknown_likes: '点赞量无法确认', detail_empty: '作品详情不可获取',
     replies_missing_parent_id: '部分回复缺少父评论关联', write_failed: '数据保存失败', sync_failed: '外部同步失败',
     event_log_failed: '采集记录写入失败', provider_blocked_before_detail: '平台限制导致详情未采集', collection_in_progress: '采集尚未结束',
+    explore_search_archive: '来自作品搜索自动归档',
   }
   if (reasons[code]) return reasons[code]
   if (/budget|page_limit/.test(code)) return '达到本轮采集页数或数量上限'

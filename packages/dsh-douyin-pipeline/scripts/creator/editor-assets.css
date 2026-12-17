@@ -1,0 +1,53 @@
+.as-shelf {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+  container: asset-shelf / inline-size;
+}
+.as-shelf > .section-top { margin: 0; }
+.as-search { flex: 1 1 250px; max-width: 380px; }
+.as-shelf > [role="status"] { color: var(--muted); font-size: 13px; }
+.as-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr));
+  gap: 22px 16px;
+}
+.as-grid article { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.as-grid h4, .as-grid p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.as-grid p, .as-fields p { font-size: 13px; }
+.as-grid .as-allowed { color: var(--success); }
+.as-grid .button-line { padding-top: 7px; margin-top: auto; }
+.as-thumb, .as-preview {
+  background: var(--soft);
+  display: grid;
+  min-width: 0;
+  place-items: center;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.as-thumb { aspect-ratio: 16/9; margin-bottom: 6px; color: var(--muted); }
+.as-thumb img, .as-thumb video { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.as-form h3 { min-width: 0; flex: 1 1 180px; }
+.as-fields {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  align-items: start;
+  padding-block: 6px;
+}
+.as-preview { padding: 12px; min-height: 144px; }
+.as-preview img, .as-preview video, .as-preview audio { max-width: 100%; width: 100%; max-height: 360px; object-fit: contain; }
+.as-controls { min-width: 0; display: grid; gap: 10px; }
+.as-controls:only-child { grid-column: 1/-1; max-width: 610px; }
+.as-controls > label { display: grid; gap: 6px; min-width: 0; font-weight: 550; }
+.as-controls > strong { font-weight: 550; }
+.as-controls input[type="file"] { max-width: 100%; min-width: 0; padding: 12px; border-radius: 6px; border: 1px dashed var(--line); }
+.as-controls .semi-radioGroup { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.as-controls .semi-radio { margin: 0; }
+.as-controls .button-line { margin-top: 6px; }
+@container asset-shelf (max-width: 620px) {
+  .as-search { max-width: none; }
+  .as-fields { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .as-preview img, .as-preview video { max-height: 208px; }
+  .as-grid { grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); gap: 16px 10px; }
+}

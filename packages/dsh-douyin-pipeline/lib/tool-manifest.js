@@ -30,4 +30,6 @@ export const TOOL_NAMES = Object.freeze([
   'douyin_soyoung_seed',
   'douyin_media_download',
   'douyin_med_studio',
+  'douyin_video_watch',
+  'douyin_creator',
 ])

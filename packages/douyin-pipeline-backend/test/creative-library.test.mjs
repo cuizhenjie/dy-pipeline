@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.mjs';
 import { startServer } from '../src/server.mjs';
-import { createHandler } from '../../dsh-douyin-pipeline/lib/index.js';
+import { createHandler } from '../dsh-douyin-pipeline/lib/index.js';
 
 test('original download history, range previews, link analysis and editable clone cross the actual dashboard proxy', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'creative-workbench-'));
@@ -76,6 +76,55 @@ test('original download history, range previews, link analysis and editable clon
   assert.equal((await get(media)).status, 410);
   assert.equal((await post(one + '/clone', {})).status, 409);
   assert.equal((await (await get('/materials?kind=video')).json()).items[0].available, false);
+
+  // 统一拆解列表分页 + Hook/AI 拆解类型筛选与 workId/downloadId 作用域过滤
+  db.upsertWork({ id: work, title: '示例作品标题', author_nickname: '医美张医生' }, { source: 'internal' });
+  const hookBp = db.insertBlueprint({
+    kind: 'hook_lab',
+    work_id: work,
+    title: 'Hook 拆解 · 示例作品标题',
+    compliance_status: 'clean',
+    payload: {
+      workSummary: { aweme_id: work, author: '医美张医生', caption: '示例作品标题' },
+      hookBreakdown: { hookType: '痛点提问', openingText: '为什么总踩坑？' },
+      rewriteHooks: ['改写1', '改写2'],
+    },
+  });
+  const otherWork = '7000000009999999999';
+  db.insertBlueprint({
+    kind: 'hook_lab',
+    work_id: otherWork,
+    title: 'Hook 拆解 · 其他作品',
+    compliance_status: 'warning',
+    payload: { workSummary: { aweme_id: otherWork, author: '其他作者' }, hookBreakdown: { hookType: '数字' }, rewriteHooks: ['改写A'] },
+  });
+
+  const allList = await (await get('/breakdowns?type=all&limit=2&offset=0')).json();
+  assert.equal(allList.total, 3);
+  assert.deepEqual(allList.counts, { all: 3, ai_viral: 1, hook: 2 });
+  assert.equal(allList.items.length, 2);
+
+  const pageTwo = await (await get('/breakdowns?type=all&limit=2&offset=2')).json();
+  assert.equal(pageTwo.total, 3);
+  assert.equal(pageTwo.items.length, 1);
+
+  const hookOnly = await (await get('/breakdowns?type=hook&limit=10&offset=0')).json();
+  assert.equal(hookOnly.total, 2);
+  assert.ok(hookOnly.items.every(item => item.recordType === 'hook' && item.method === 'hook_lab'));
+
+  const scoped = await (await get('/breakdowns?type=all&workId=' + work)).json();
+  assert.equal(scoped.total, 2);
+  assert.deepEqual(new Set(scoped.items.map(item => item.id)), new Set([id, hookBp.blueprint_id]));
+
+  const byDownload = await (await get('/breakdowns?type=all&downloadId=' + row.download_id)).json();
+  assert.equal(byDownload.total, 2);
+
+  assert.equal((await get('/breakdowns?type=invalid')).status, 400);
+  assert.equal((await get('/breakdowns?workId=bad')).status, 400);
+
+  const bpPage = await (await get('/studio/blueprints?limit=1&offset=1')).json();
+  assert.equal(bpPage.total, 2);
+  assert.equal(bpPage.blueprints.length, 1);
 });
 
 test('a stalled response body times out after headers without imposing a playback duration limit', async t => {
@@ -90,7 +139,7 @@ test('a stalled response body times out after headers without imposing a playbac
     if (previous === undefined) delete process.env.PIPELINE_BASE_URL; else process.env.PIPELINE_BASE_URL = previous;
     upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve));
   });
-  const { requestPipelineRaw } = await import('../../dsh-douyin-pipeline/lib/pipeline.js');
+  const { requestPipelineRaw } = await import('../dsh-douyin-pipeline/lib/pipeline.js');
   const { stream } = await requestPipelineRaw('GET', '/downloads/test/preview', { stream: true, timeoutMs: 100 });
   await assert.rejects(stream.getReader().read(), /stalled|Timeout/i);
 });

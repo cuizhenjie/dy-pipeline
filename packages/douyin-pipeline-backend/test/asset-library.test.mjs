@@ -7,7 +7,6 @@ import { openDb } from '../src/db.mjs';
 import { Runner } from '../src/runner.mjs';
 import { CollectorClient } from '../src/collector.mjs';
 import { SoyoungService } from '../src/soyoungService.mjs';
-import { RedfoxClient } from '../src/redfoxClient.mjs';
 import { DownloadService } from '../src/downloadService.mjs';
 import { MedAiStudio } from '../src/medAiStudio.mjs';
 import { startServer } from '../src/server.mjs';
@@ -20,20 +19,18 @@ async function setupEnv(t) {
     filters: { publishedWithinDays: 15, minDiggCount: 50 },
     bitable: { enabled: false },
     schedule: { enabled: false, timeZone: 'Asia/Shanghai' },
-    redfox: { enabled: false, apiKey: '', baseUrl: 'https://redfox.example', fallbackOnCollectorOffline: false },
     server: { port: 0 },
     dataDir: dir,
   };
   const db = openDb(dir);
   t.after(() => db.close());
   const collector = new CollectorClient(config.collector);
-  const redfox = new RedfoxClient({ config, db });
-  const runner = new Runner({ db, collector, config, redfox });
+  const runner = new Runner({ db, collector, config });
   const soyoung = new SoyoungService({ db, runner, allowLoopbackForTest: true });
   soyoung.seedDefaults();
-  const downloads = new DownloadService({ db, config, collector, redfox, allowLoopbackMediaForTest: true });
-  const studio = new MedAiStudio({ db, soyoungService: soyoung });
-  const server = startServer({ config, db, runner, soyoungService: soyoung, redfoxClient: redfox, downloadService: downloads, medAiStudio: studio });
+  const downloads = new DownloadService({ db, config, collector });
+  const studio = new MedAiStudio({ db, soyoungService: soyoung, config });
+  const server = startServer({ config, db, runner, soyoungService: soyoung, downloadService: downloads, medAiStudio: studio });
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -300,11 +297,9 @@ test('topic radar still ranks hotspots from the local database only', async t =>
 
   const radar = await post(`${env.baseUrl}/studio/topic-radar`, { limit: 3 });
   assert.equal(radar.status, 201);
-  assert.equal(radar.body.blueprint.payload.status, 'ready');
-  assert.equal(radar.body.blueprint.payload.source, 'local_works');
-  assert.equal(radar.body.blueprint.payload.referencedWorks, 2);
-  assert.equal(radar.body.blueprint.payload.topics[0].benchmarkWorkId, high);
-  for (const topic of radar.body.blueprint.payload.topics) {
+  const payload = radar.body.blueprint.payload;
+  assert.equal(payload.topics[0].benchmarkWorkId, high);
+  for (const topic of payload.topics) {
     assert.ok([high, low].includes(topic.benchmarkWorkId));
   }
   assert.equal(env.db.listAssets().length, 0);

@@ -1,8 +1,9 @@
 import { join } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { api, requestPipelineRaw, ensureCsvBom, pluginConfig, runJobAndWait, fmtJob, truncate } from './pipeline.js'
+import { api, requestPipeline, requestPipelineRaw, ensureCsvBom, pluginConfig, runJobAndWait, fmtJob, truncate } from './pipeline.js'
 import { buildReportHtml } from './report-export.js'
+import { creatorTool } from './creator-tool.js'
 
 const string = (description, extra = {}) => ({ type: 'string', description, ...extra })
 const source = string('all 全部；internal 内部素人矩阵；external 外部关键词发现；同一作品可以同时属于两类。', { enum: ['all', 'internal', 'external'] })
@@ -18,11 +19,16 @@ function define(name, description, properties, required, run) {
     async execute(args = {}) {
       if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('参数必须是对象')
       for (const key of required) if (args[key] === undefined || args[key] === null || args[key] === '') throw new Error(`缺少 ${key}`)
+      const typeLabels = { string: '字符串', number: '数字', integer: '整数', boolean: '布尔值', array: '数组', object: '对象' }
       for (const [key, value] of Object.entries(args)) {
         const field = properties[key]
         if (!field) throw new Error(`未知参数 ${key}`)
         if (value === undefined) continue
-        if (typeof value !== field.type) throw new Error(`${key} 应该是${field.type === 'string' ? '字符串' : field.type === 'number' ? '数字' : '布尔值'}`)
+        const typeOk = field.type === 'integer' ? Number.isInteger(value)
+          : field.type === 'array' ? Array.isArray(value)
+          : field.type === 'object' ? Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+          : typeof value === field.type
+        if (!typeOk) throw new Error(`${key} 应该是${typeLabels[field.type] || field.type}`)
         if (typeof value === 'string' && value.length > 30_000) throw new Error(`${key} 过长`)
         if (field.enum && !field.enum.includes(value)) throw new Error(`${key} 只能是 ${field.enum.join(' / ')}`)
       }
@@ -34,10 +40,6 @@ function define(name, description, properties, required, run) {
 
 function identifier(value, kind = 'ID') {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw new Error(`${kind} 格式无效`)
-  return value
-}
-function assetUuid(value) {
-  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) throw new Error('素材 ID 格式无效')
   return value
 }
 function numericId(value) {
@@ -226,33 +228,30 @@ export const TOOLS = [
       ...(a.url ? { url: a.url } : {}),
     }), null, 2))
   }),
-  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab / topic_radar / clone_plan 只保存草稿。topic_radar 按本地作品库互动排序选题，库不足返回中文空态，不轮换固定标题。compliance_check 做违禁词自检。credentials_get / credentials_save 读写运营人员自行填写的机构许可、医师资格、医疗广告审查证明（不核验真伪）。export_copy 在三项都已填写时导出可发布分镜文案，缺任何一项都会拒绝。asset_* 管理本账号素材库（只收 own_finished / authorized_grant，不收他人下载）。另有 list/get/delete 蓝图历史。', {
-    action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'clone_plan', 'compliance_check', 'credentials_get', 'credentials_save', 'export_copy', 'list', 'get', 'delete', 'asset_list', 'asset_get', 'asset_create', 'asset_update', 'asset_delete'] }),
+  define('douyin_med_studio', '医美自媒体 AI 工坊：hook_lab 黄金3秒拆解、topic_radar 热点选题雷达、benchmark_compare 2-5条多标杆横向对照与三大克隆方向、clone_plan 双栏合规克隆分镜、compliance_check 医疗广告违禁词检查、export_html 导出单文件离线SOP，以及 list/get/delete 蓝图历史。', {
+    action: string('操作类型', { enum: ['hook_lab', 'topic_radar', 'benchmark_compare', 'clone_plan', 'compliance_check', 'export_html', 'list', 'get', 'delete'] }),
     workId: string('对标作品 ID'),
+    workIds: string('benchmark_compare 使用的 2–5 个作品 ID，逗号分隔'),
     customCaption: string('自定义作品文案（hook_lab 可选替代）'),
-    soyoungSlug: string('关联的医美项目 slug'),
-    category: string('topic_radar 类目筛选：只排序本地作品里能对上该类目的项目，对不上则返回空态'),
-    keyword: string('topic_radar 关键词筛选：只排序本地作品库里命中该词的作品'),
-    persona: string('clone_plan 人设', { enum: ['doctor_ip', 'consultant_ip', 'diary_ip'] }),
+    soyoungSlug: string('关联的新氧医美词条 slug'),
+    category: string('topic_radar 类目筛选'),
+    keyword: string('topic_radar 关键词筛选'),
+    persona: string('clone_plan 或 benchmark_compare 默认人设', { enum: ['doctor_ip', 'consultant_ip', 'diary_ip'] }),
+    sourceBenchmarkId: string('来源多标杆对照蓝图 UUID（clone_plan 可直接继承推荐标杆与克隆方向）'),
+    directionIndex: string('选择克隆方向序号（0=医生专业向，1=顾问验真向，2=恢复期纪实向）', { enum: ['0', '1', '2'] }),
     text: string('compliance_check 待检测口播/标题文案'),
-    institutionLicense: string('机构许可编号，运营人员自行填写，系统不核验'),
-    physicianQualification: string('医师资格编号，运营人员自行填写，系统不核验'),
-    adReviewCertificate: string('医疗广告审查证明文号，运营人员自行填写，系统不核验'),
-    attested: { type: 'boolean', description: '三项证照齐全时必须为 true：表示运营人员已确认证照信息真实有效（系统不联网核验）' },
-    kind: string('list 筛选类型', { enum: ['all', 'hook_lab', 'topic_radar', 'clone_plan'] }),
-    id: string('蓝图或素材 UUID（get / delete / export_copy / asset_get / asset_update / asset_delete 必填）'),
-    title: string('素材标题'),
-    source: string('素材来源：own_finished 本账号成片 / authorized_grant 已获授权', { enum: ['own_finished', 'authorized_grant'] }),
-    authorizationStatus: string('授权状态', { enum: ['pending', 'authorized', 'revoked'] }),
-    filePath: string('用户自有的本机文件路径'),
-    fileName: string('文件名'),
-    notes: string('备注'),
-    tags: string('标签，逗号分隔'),
-    assetIds: string('clone_plan 要挂到镜号上的素材 UUID，逗号分隔，最多 5 个'),
+    kind: string('list 筛选类型', { enum: ['all', 'hook_lab', 'topic_radar', 'benchmark_compare', 'clone_plan'] }),
+    id: string('蓝图 UUID（get / delete / export_html 必填）'),
   }, ['action'], async a => {
     if (a.workId) numericId(a.workId)
     if (a.action === 'list') {
       return truncate(JSON.stringify(await api('GET', `/studio/blueprints?${query(a, ['kind', 'workId'])}`), null, 2))
+    }
+    if (a.action === 'export_html') {
+      const id = identifier(a.id, '蓝图 ID')
+      const res = await requestPipeline('GET', `/studio/blueprints/${id}/export.html`)
+      if (res.status !== 200) throw new Error(`导出失败（${res.status}）`)
+      return exportFile('med-sop', 'html', res.text)
     }
     if (a.action === 'get' || a.action === 'delete') {
       const id = identifier(a.id, '蓝图 ID')
@@ -262,20 +261,15 @@ export const TOOLS = [
       if (!a.text) throw new Error('compliance_check 需要提供 text')
       return truncate(JSON.stringify(await api('POST', '/studio/compliance-check', { text: a.text }), null, 2))
     }
-    if (a.action === 'credentials_get') {
-      return truncate(JSON.stringify(await api('GET', '/studio/credentials'), null, 2))
-    }
-    if (a.action === 'credentials_save') {
-      const body = {}
-      for (const key of ['institutionLicense', 'physicianQualification', 'adReviewCertificate']) {
-        if (a[key] !== undefined) body[key] = a[key]
-      }
-      if (a.attested === true) body.attested = true
-      return truncate(JSON.stringify(await api('POST', '/studio/credentials', body), null, 2))
-    }
-    if (a.action === 'export_copy') {
-      const id = identifier(a.id, '蓝图 ID')
-      return truncate(JSON.stringify(await api('POST', `/studio/blueprints/${id}/export`, {}), null, 2))
+    if (a.action === 'benchmark_compare') {
+      if (!a.workIds) throw new Error('benchmark_compare 需要提供 workIds（2–5 个作品 ID）')
+      const workIds = [...new Set(a.workIds.split(/[\s,，]+/).map(s => s.trim()).filter(Boolean))].map(id => numericId(id))
+      if (workIds.length < 2 || workIds.length > 5) throw new Error('benchmark_compare 需要 2–5 个作品 ID')
+      return truncate(JSON.stringify(await api('POST', '/studio/benchmark-compare', {
+        workIds,
+        ...(a.soyoungSlug ? { soyoungSlug: a.soyoungSlug } : {}),
+        ...(a.persona ? { persona: a.persona } : {}),
+      }), null, 2))
     }
     if (a.action === 'hook_lab') {
       return truncate(JSON.stringify(await api('POST', '/studio/hook-lab', {
@@ -291,42 +285,42 @@ export const TOOLS = [
         ...(a.soyoungSlug ? { soyoungSlugs: [a.soyoungSlug] } : {}),
       }), null, 2))
     }
-    if (a.action === 'asset_list') {
-      return truncate(JSON.stringify(await api('GET', `/assets?${query(a, ['soyoungSlug', 'authorizationStatus', 'source'])}`), null, 2))
-    }
-    if (a.action === 'asset_get' || a.action === 'asset_delete') {
-      const id = assetUuid(a.id)
-      return truncate(JSON.stringify(await api(a.action === 'asset_delete' ? 'DELETE' : 'GET', `/assets/${id}`), null, 2))
-    }
-    if (a.action === 'asset_create' || a.action === 'asset_update') {
-      if (a.action === 'asset_create' && !a.title) throw new Error('asset_create 需要 title')
-      if (a.action === 'asset_create' && !a.source) throw new Error('asset_create 需要 source（own_finished 或 authorized_grant）')
-      const body = {}
-      if (a.title) body.title = a.title
-      if (a.source) body.source = a.source
-      if (a.authorizationStatus) body.authorizationStatus = a.authorizationStatus
-      if (a.soyoungSlug) body.soyoungSlug = a.soyoungSlug
-      if (a.filePath) body.filePath = a.filePath
-      if (a.fileName) body.fileName = a.fileName
-      if (a.notes) body.notes = a.notes
-      if (a.tags) body.tags = a.tags.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean)
-      if (a.action === 'asset_create') {
-        return truncate(JSON.stringify(await api('POST', '/assets', body), null, 2))
-      }
-      const id = assetUuid(a.id)
-      return truncate(JSON.stringify(await api('PATCH', `/assets/${id}`, body), null, 2))
-    }
-    if (a.action !== 'clone_plan') throw new Error(`不支持的操作 ${a.action}`)
-    let assetIds
-    if (a.assetIds) {
-      assetIds = a.assetIds.split(/[\s,，]+/).map(item => item.trim()).filter(Boolean).map(item => assetUuid(item))
-      if (assetIds.length > 5) throw new Error('assetIds 最多 5 个')
-    }
+    if (a.sourceBenchmarkId) identifier(a.sourceBenchmarkId, '标杆对照蓝图 ID')
     return truncate(JSON.stringify(await api('POST', '/studio/clone-plan', {
       ...(a.workId ? { workId: a.workId } : {}),
       ...(a.soyoungSlug ? { soyoungSlug: a.soyoungSlug } : {}),
       ...(a.persona ? { persona: a.persona } : {}),
-      ...(assetIds ? { assetIds } : {}),
+      ...(a.sourceBenchmarkId ? { sourceBenchmarkId: a.sourceBenchmarkId } : {}),
+      ...(a.directionIndex !== undefined ? { directionIndex: Number(a.directionIndex) } : {}),
     }), null, 2))
   }),
+  define('douyin_video_watch', '轻量短视频视听抽帧拆解（watch-lite 纯 FFmpeg 有界关键帧 + 切点节奏，零 Python 强依赖）：submit 提交链接或本地下载素材异步拆解；list 查看记录；get 读取逐镜 JSON；markdown 导出时间戳分镜文档 VIDEO.md。', {
+    action: string('操作类型', { enum: ['submit', 'get', 'list', 'markdown'] }),
+    url: string('抖音作品链接或分享口令（submit 时与 downloadId 二选一）'),
+    downloadId: string('本地素材库 download_id UUID（submit 时与 url 二选一）'),
+    useVision: { type: 'boolean', description: '是否启用已配置的视觉模型补充看图解读，默认 false' },
+    id: string('拆解记录 UUID（get / markdown 时必填）'),
+    limit: string('list 返回上限，默认 15'),
+  }, ['action'], async a => {
+    if (a.action === 'list') {
+      return truncate(JSON.stringify(await api('GET', `/breakdowns?${query(a, ['limit'])}`), null, 2))
+    }
+    if (a.action === 'submit') {
+      if ((Boolean(a.url) === Boolean(a.downloadId))) throw new Error('submit 时请二选一提供 url 或 downloadId')
+      if (a.downloadId) identifier(a.downloadId, '素材 ID')
+      return truncate(JSON.stringify(await api('POST', '/breakdowns', {
+        ...(a.url ? { url: a.url } : {}),
+        ...(a.downloadId ? { downloadId: a.downloadId } : {}),
+        ...(a.useVision === true ? { useVision: true } : {}),
+      }), null, 2))
+    }
+    const id = identifier(a.id, '拆解记录 ID')
+    if (a.action === 'markdown') {
+      const res = await requestPipeline('GET', `/breakdowns/${id}/VIDEO.md`)
+      if (res.status !== 200) throw new Error(`读取拆解 Markdown 失败（${res.status}）`)
+      return truncate(res.text)
+    }
+    return truncate(JSON.stringify(await api('GET', `/breakdowns/${id}`), null, 2))
+  }),
+  creatorTool(define),
 ]

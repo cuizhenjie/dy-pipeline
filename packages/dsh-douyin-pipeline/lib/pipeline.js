@@ -31,19 +31,40 @@ export class PipelineError extends Error {
   }
 }
 
+let activeLlmBridge = null
+
+export function setActiveLlmBridge(bridge) {
+  activeLlmBridge = bridge || null
+}
+
+function needsLlmContext(method, path) {
+  const pathname = String(path || '').split('?')[0]
+  if (pathname === '/settings') return true
+  if (method !== 'POST') return false
+  return pathname === '/analysis/compare' ||
+    /^\/creator\/projects\/[a-f0-9-]{36}\/rewrite$/.test(pathname) ||
+    pathname === '/breakdowns' ||
+    pathname === '/explore/request' ||
+    /^\/studio\/(?:hook-lab|topic-radar|clone-plan|benchmark-compare)$/.test(pathname)
+}
+
 /** Shared by tools and the same-origin UI proxy. Caller headers are never forwarded. */
 export async function requestPipeline(method, path, body, options = {}) {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new PipelineError('无效管道路径', 400, 'invalid_path')
   const cfg = pluginConfig()
   const target = new URL(path, cfg.baseUrl)
   if (target.origin !== cfg.baseUrl) throw new PipelineError('无效管道来源', 400, 'invalid_origin')
+  const bridge = options.llmBridge ?? activeLlmBridge
+  const llmHeaders = bridge && needsLlmContext(method, path)
+    ? { 'X-Dsh-Llm': Buffer.from(JSON.stringify(await bridge.requestContext()), 'utf8').toString('base64url') }
+    : {}
   const timeout = AbortSignal.timeout(options.timeoutMs || cfg.timeoutMs)
   let response
   try {
     response = await fetch(target, {
       method,
       redirect: 'error',
-      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(process.env.PIPELINE_API_TOKEN ? { Authorization: `Bearer ${process.env.PIPELINE_API_TOKEN}` } : {}) },
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(process.env.PIPELINE_API_TOKEN ? { Authorization: `Bearer ${process.env.PIPELINE_API_TOKEN}` } : {}), ...llmHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
     })

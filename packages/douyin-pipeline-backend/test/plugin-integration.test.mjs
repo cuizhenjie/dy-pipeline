@@ -11,7 +11,7 @@ import { openDb } from '../src/db.mjs';
 import { CollectorClient } from '../src/collector.mjs';
 import { Runner } from '../src/runner.mjs';
 import { startServer } from '../src/server.mjs';
-import { createHandler } from '../../dsh-douyin-pipeline/lib/index.js';
+import { createHandler } from '../dsh-douyin-pipeline/lib/index.js';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');

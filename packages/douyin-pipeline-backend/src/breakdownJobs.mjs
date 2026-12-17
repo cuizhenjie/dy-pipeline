@@ -8,8 +8,18 @@ import { analyzeVideo, buildCloneProject, exportBreakdownMarkdown } from './vide
 
 const problem = (message, status, code) => Object.assign(new Error(message), { status, code });
 const activeStates = "('queued','downloading','analyzing')";
-const fields = 'id, work_id AS workId, download_id AS downloadId, source_url AS sourceUrl, title, status, created_at AS createdAt, error';
+const fields = 'id, work_id AS workId, download_id AS downloadId, source_url AS sourceUrl, title, status, created_at AS createdAt, error, use_vision AS useVision, frame_count AS frameCount';
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+
+function parseJsonObject(text) {
+  if (typeof text !== 'string' || !text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 export class BreakdownJobs {
   constructor({ db, config, downloads, analyze = analyzeVideo, readSession, parseWorkLinks: resolveLinks = parseWorkLinks }) {
@@ -37,17 +47,119 @@ export class BreakdownJobs {
     }
   }
 
-  list(limit, offset) {
+  formatViralSummary(row) {
+    const useVision = Boolean(row.useVision);
     return {
-      items: this.db.prepare(`SELECT ${fields} FROM video_breakdowns ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(limit, offset),
-      total: this.db.prepare('SELECT COUNT(*) AS n FROM video_breakdowns').get().n,
+      id: row.id,
+      workId: row.workId ?? null,
+      downloadId: row.downloadId ?? null,
+      sourceUrl: row.sourceUrl ?? null,
+      title: row.title,
+      status: row.status,
+      createdAt: row.createdAt,
+      error: row.error ?? null,
+      useVision,
+      frameCount: row.frameCount ?? null,
+      recordType: 'ai_viral',
+      method: useVision ? 'ai_vision' : 'video_local',
     };
+  }
+
+  formatHookSummary(row) {
+    const payload = parseJsonObject(row.payload);
+    return {
+      id: row.id,
+      workId: row.workId ?? null,
+      downloadId: null,
+      sourceUrl: null,
+      title: row.title,
+      status: 'completed',
+      createdAt: row.createdAt,
+      error: null,
+      useVision: false,
+      frameCount: null,
+      recordType: 'hook',
+      method: 'hook_lab',
+      complianceStatus: row.complianceStatus || 'clean',
+      hookType: payload.hookBreakdown?.hookType || null,
+      author: payload.workSummary?.author || null,
+      rewriteCount: Array.isArray(payload.rewriteHooks) ? payload.rewriteHooks.length : 0,
+    };
+  }
+
+  list(limit, offset, filters = {}) {
+    const type = ['all', 'ai_viral', 'hook'].includes(filters.type) ? filters.type : 'ai_viral';
+    const workId = filters.workId ? String(filters.workId) : null;
+    const downloadId = filters.downloadId ? String(filters.downloadId) : null;
+
+    const viralSql = [];
+    const viralValues = [];
+    if (downloadId && workId) {
+      viralSql.push('(download_id=? OR work_id=?)');
+      viralValues.push(downloadId, workId);
+    } else if (downloadId) {
+      viralSql.push('download_id=?');
+      viralValues.push(downloadId);
+    } else if (workId) {
+      viralSql.push('work_id=?');
+      viralValues.push(workId);
+    }
+    const viralWhere = viralSql.length ? `WHERE ${viralSql.join(' AND ')}` : '';
+
+    const effectiveHookWorkId = workId || (downloadId ? (this.downloads.get(downloadId)?.work_id ?? null) : null);
+    const hookImpossible = Boolean(downloadId && !effectiveHookWorkId);
+    const hookSql = ["kind='hook_lab'"];
+    const hookValues = [];
+    if (hookImpossible) {
+      hookSql.push('1=0');
+    } else if (effectiveHookWorkId) {
+      hookSql.push('work_id=?');
+      hookValues.push(effectiveHookWorkId);
+    }
+    const hookWhere = `WHERE ${hookSql.join(' AND ')}`;
+
+    const viralTotal = this.db.prepare(`SELECT COUNT(*) AS n FROM video_breakdowns ${viralWhere}`).get(...viralValues).n;
+    const hookTotal = this.db.prepare(`SELECT COUNT(*) AS n FROM ai_blueprints ${hookWhere}`).get(...hookValues).n;
+    const counts = { all: viralTotal + hookTotal, ai_viral: viralTotal, hook: hookTotal };
+
+    if (type === 'hook') {
+      const rows = this.db.prepare(`SELECT blueprint_id AS id, work_id AS workId, title, created_at AS createdAt, compliance_status AS complianceStatus, payload FROM ai_blueprints ${hookWhere} ORDER BY created_at DESC, blueprint_id DESC LIMIT ? OFFSET ?`).all(...hookValues, limit, offset);
+      return { items: rows.map(row => this.formatHookSummary(row)), total: hookTotal, counts };
+    }
+
+    if (type === 'all') {
+      const rows = this.db.prepare(`
+        SELECT 'ai_viral' AS recordType, id, work_id AS workId, download_id AS downloadId, source_url AS sourceUrl, title, status, created_at AS createdAt, error, use_vision AS useVision, frame_count AS frameCount, NULL AS complianceStatus, NULL AS payload
+        FROM video_breakdowns ${viralWhere}
+        UNION ALL
+        SELECT 'hook' AS recordType, blueprint_id AS id, work_id AS workId, NULL AS downloadId, NULL AS sourceUrl, title, 'completed' AS status, created_at AS createdAt, NULL AS error, 0 AS useVision, NULL AS frameCount, compliance_status AS complianceStatus, payload
+        FROM ai_blueprints ${hookWhere}
+        ORDER BY createdAt DESC, id DESC LIMIT ? OFFSET ?
+      `).all(...viralValues, ...hookValues, limit, offset);
+      return {
+        items: rows.map(row => (row.recordType === 'hook' ? this.formatHookSummary(row) : this.formatViralSummary(row))),
+        total: counts.all,
+        counts,
+      };
+    }
+
+    const rows = this.db.prepare(`SELECT ${fields} FROM video_breakdowns ${viralWhere} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(...viralValues, limit, offset);
+    return { items: rows.map(row => this.formatViralSummary(row)), total: viralTotal, counts };
   }
 
   get(id) {
     const row = this.db.prepare(`SELECT ${fields},report,clone FROM video_breakdowns WHERE id=?`).get(id);
     if (!row) throw problem('未找到这份拆解。', 404, 'breakdown_not_found');
-    return { ...row, report: JSON.parse(row.report), clone: this.publicClone(JSON.parse(row.clone)) };
+    const useVision = Boolean(row.useVision);
+    return {
+      ...row,
+      useVision,
+      frameCount: row.frameCount ?? null,
+      recordType: 'ai_viral',
+      method: useVision ? 'ai_vision' : 'video_local',
+      report: JSON.parse(row.report),
+      clone: this.publicClone(JSON.parse(row.clone)),
+    };
   }
 
   publicClone(clone) {
@@ -56,13 +168,17 @@ export class BreakdownJobs {
     return summary;
   }
 
-  async submit({ url, downloadId, useVision = false }) {
+  async submit({ url, downloadId, useVision = false }, { llm } = {}) {
     if (this.closed.signal.aborted) throw problem('拆解服务正在关闭，请稍后重试。', 503, 'service_stopping');
     this.flushFailureWrites();
     if ((url !== undefined) === (downloadId !== undefined) || typeof useVision !== 'boolean') {
       throw problem('请选择一条本地素材或填写一个抖音作品链接。', 400, 'invalid_breakdown_source');
     }
-    if (useVision && !this.config.llm?.enabled) throw problem('请先在管理设置中启用支持图片的模型。', 409, 'vision_unconfigured');
+    const activeLlm = llm ?? this.config.llm;
+    if (useVision && !activeLlm?.enabled) throw problem('未检测到可用的 DSH 全局大模型配置，请先在 DSH 设置 → 模型 中配置支持图片的模型。', 409, 'vision_unconfigured');
+    if (useVision && activeLlm.source === 'dsh' && activeLlm.supportsVision === false) {
+      throw problem('当前 DSH 全局模型不支持图片输入，请在 DSH 设置 → 模型 中切换支持图片的模型。', 409, 'vision_unconfigured');
+    }
     let workId, sourceUrl, row;
     if (downloadId !== undefined) {
       if (typeof downloadId !== 'string' || !idPattern.test(downloadId)) throw problem('素材 ID 无效。', 400, 'invalid_material');
@@ -92,7 +208,7 @@ export class BreakdownJobs {
     const id = randomUUID(), title = this.titleFor(workId, row);
     this.db.prepare(`INSERT INTO video_breakdowns(id,work_id,source_url,download_id,title,status,created_at,use_vision)
       VALUES(?,?,?,?,?,'queued',?,?)`).run(id, workId ?? null, sourceUrl, materialId, title, new Date().toISOString(), Number(useVision));
-    const model = useVision ? structuredClone(this.config.llm) : undefined;
+    const model = useVision ? structuredClone(activeLlm) : undefined;
     this.queue = this.queue.then(() => this.run(id, row, model)).catch(async cause => {
       // Each job owns its own output directory; a failed analysis has no published frames.
       if (this.config.dataDir) {

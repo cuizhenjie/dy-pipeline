@@ -6,7 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { analyzeVideo, buildCloneProject, exportBreakdownMarkdown, runBreakdownTool } from '../src/videoBreakdown.mjs';
+import { analyzeVideo, analyzeVideoWatchLite, buildCloneProject, exportBreakdownMarkdown, runBreakdownTool } from '../src/videoBreakdown.mjs';
 
 const run = promisify(execFile);
 
@@ -120,4 +120,47 @@ test('structured captions keep source precision, skip unconfirmed screen text an
   assert.match(elements[1], /offset="23\/25s" duration="1\/25s".*尾/);
   report.shots[0].subtitleCues = [];
   assert.doesNotMatch(buildCloneProject(report, { filePath: path.resolve('orig.mp4') }).timelineXml, /<caption\b/);
+});
+
+test('watch-lite extracts bounded keyframes, cut rhythm, and embedded subtitles without Python/OpenCV', async t => {
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    execFileSync('ffprobe', ['-version'], { stdio: 'ignore' });
+  } catch { t.skip('requires FFmpeg and ffprobe'); return; }
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-watch-lite-'));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const source = path.join(temp, 'sample.mp4');
+  const subtitle = path.join(temp, 'sub.srt');
+  await fs.writeFile(subtitle, '1\n00:00:00,100 --> 00:00:00,850\n前3秒抓住疼痛焦虑\n\n2\n00:00:01,100 --> 00:00:01,850\n机构仪器扫码验真\n');
+  await run('ffmpeg', [
+    '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=red:s=160x120:r=24:d=1',
+    '-f', 'lavfi', '-i', 'color=c=blue:s=160x120:r=24:d=1',
+    '-f', 'lavfi', '-i', 'sine=frequency=500:duration=2',
+    '-i', subtitle,
+    '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+    '-map', '[v]', '-map', '2:a', '-map', '3:s',
+    '-c:v', 'mpeg4', '-c:a', 'aac', '-c:s', 'mov_text',
+    source,
+  ]);
+  const dir = path.join(temp, 'report');
+  const report = await analyzeVideoWatchLite({
+    filePath: source,
+    workDir: dir,
+    title: '精简抽帧样片',
+    sourceUrl: 'https://www.douyin.com/video/7400000000000000099',
+    runTool: runBreakdownTool,
+  });
+  assert.equal(report.engine, 'watch-lite');
+  assert.ok(report.shots.length >= 2 && report.shots.length <= 12);
+  assert.equal(report.hasAudio, true);
+  assert.equal(report.cutRhythm.cutCount, report.shots.length - 1);
+  assert.ok(report.cutRhythm.avgShotSeconds > 0);
+  assert.match(report.shots[0].visual, /红/);
+  assert.match(report.shots[1].visual, /蓝/);
+  assert.match(report.shots[0].subtitles, /前3秒抓住疼痛焦虑/);
+  assert.match(report.shots[1].subtitles, /机构仪器扫码验真/);
+  assert.match(report.shots[0].sound, /LUFS/);
+  assert.equal((await fs.readFile(path.join(dir, report.shots[0].frame))).readUInt16BE(0), 0xffd8);
+  assert.equal(await fs.readFile(path.join(dir, 'VIDEO.md'), 'utf8'), exportBreakdownMarkdown(report));
 });

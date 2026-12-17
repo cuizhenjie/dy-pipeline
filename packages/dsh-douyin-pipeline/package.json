@@ -1,6 +1,6 @@
 {
   "name": "dsh-douyin-pipeline",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "description": "本机抖音采集与内容复盘工作台：关键词发现、内部矩阵、原始作品评论、固定快照与离线互动报告。",
   "type": "module",
   "main": "./lib/index.js",
@@ -15,6 +15,8 @@
     "dashboard",
     "scripts/build-explore.mjs",
     "scripts/explore",
+    "scripts/build-living-report.mjs",
+    "scripts/living-report",
     "skills",
     "cordis.patch.yml",
     "README.md",
@@ -27,8 +29,10 @@
   ],
   "scripts": {
     "build:explore": "node scripts/build-explore.mjs",
+    "build:living-report": "node scripts/build-living-report.mjs",
     "test": "node --test test/*.test.mjs",
-    "verify": "node scripts/verify-tools.mjs"
+    "verify": "node scripts/verify-tools.mjs",
+    "build:creator": "npm --prefix scripts/creator run build"
   },
   "engines": {
     "node": ">=24"

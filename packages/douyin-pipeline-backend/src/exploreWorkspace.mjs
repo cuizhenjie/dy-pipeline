@@ -43,11 +43,127 @@ function dropOffTopic(result, values) {
   return { ...result, items: kept, relevance: { sourceCount: result.items.length, keptCount: kept.length } };
 }
 
+function archiveExploreResult(db, values, result, sessionState) {
+  if (!db || !result || typeof result !== 'object') return;
+  const extractWorkId = video => {
+    const candidate = String(video?.videoId ?? video?.id ?? '').split(':').pop();
+    return /^\d{5,30}$/.test(candidate || '') ? candidate : null;
+  };
+  const archiveAccount = (user, { dedupe = true } = {}) => {
+    if (!user || typeof user !== 'object' || !user.id) return;
+    const uid = String(user.id).trim();
+    if (!uid || (dedupe && sessionState?.archivedAccounts.has(uid))) return;
+    db.upsertAccount?.(user, 'external');
+    sessionState?.archivedAccounts.add(uid);
+  };
+  const archiveVideo = (video, { keyword = null, fallbackProfile = null, dedupe = true } = {}) => {
+    const workId = extractWorkId(video);
+    if (!workId) return null;
+    if (dedupe && sessionState?.archivedWorks.has(workId)) return workId;
+    const enriched = !video.authorProfile?.id && fallbackProfile?.id
+      ? { ...video, authorProfile: fallbackProfile }
+      : video;
+    db.upsertWork?.(enriched, { source: 'external', keyword });
+    db.ensureWorkCollection?.(workId, { status: 'partial', flags: ['explore_search_archive'] });
+    sessionState?.archivedWorks.add(workId);
+    return workId;
+  };
+  const ensureStubWork = workId => {
+    if (db.getWork?.(workId)) return;
+    db.upsertWork?.({ videoId: workId }, { source: 'external' });
+    db.ensureWorkCollection?.(workId, { status: 'partial', flags: ['explore_search_archive'] });
+  };
+  const archiveComments = (items, workId, { rootCommentId = null } = {}) => {
+    if (!/^\d{5,30}$/.test(workId) || !Array.isArray(items) || !items.length) return;
+    ensureStubWork(workId);
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.text == null && !item.id) continue;
+      const key = item.id ? String(item.id) : null;
+      if (key && sessionState?.archivedComments.has(key)) continue;
+      const payload = rootCommentId
+        ? { ...item, parentId: item.parentId ?? rootCommentId, rootCommentId: item.rootCommentId ?? rootCommentId ?? item.parentId ?? null }
+        : item;
+      try {
+        db.insertComment?.(payload, workId);
+        if (key) sessionState?.archivedComments.add(key);
+      } catch { /* 冲突评论跳过，不中断其余搜索结果归档。 */ }
+    }
+  };
+  const run = () => {
+    if (values.kind === 'videos') {
+      const keyword = (values.query || sessionState?.query || '').trim() || null;
+      for (const item of Array.isArray(result.items) ? result.items : []) {
+        archiveVideo(item, { keyword });
+      }
+      return;
+    }
+    if (values.kind === 'users') {
+      for (const item of Array.isArray(result.items) ? result.items : []) {
+        archiveAccount(item);
+      }
+      return;
+    }
+    if (values.kind === 'profile') {
+      archiveAccount(result.profile, { dedupe: false });
+      for (const item of Array.isArray(result.items) ? result.items : []) {
+        archiveVideo(item, { fallbackProfile: result.profile });
+      }
+      return;
+    }
+    if (values.kind === 'detail') {
+      archiveAccount(result.profile, { dedupe: false });
+      const detailWorkId = result.video ? archiveVideo(result.video, { fallbackProfile: result.profile, dedupe: false }) : null;
+      if (detailWorkId && Array.isArray(result.items) && result.items.length) {
+        archiveComments(result.items, detailWorkId);
+      }
+      return;
+    }
+    if (values.kind === 'comments') {
+      archiveComments(result.items, String(values.id || sessionState?.workId || ''));
+      return;
+    }
+    if (values.kind === 'replies') {
+      archiveComments(result.items, String(values.id || sessionState?.workId || ''), {
+        rootCommentId: values.commentId || sessionState?.commentId || null,
+      });
+    }
+  };
+  try {
+    if (typeof db.transaction === 'function') db.transaction(run);
+    else run();
+  } catch { /* 搜索结果归档异常不应阻断前端在线探索返回。 */ }
+}
+
+const HOT_TOPICS_CACHE_MS = 180_000;
+const HOT_TOPICS_TIMEOUT_MS = 4000;
+function normalizeLiveTopics(raw) {
+  if (!raw || typeof raw !== 'object' || Number(raw?.BaseResp?.StatusCode ?? 0) !== 0) return [];
+  const byName = new Map();
+  for (const [board, list] of [['current', raw.current], ['rocketing', raw.rocketing]]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const name = typeof entry?.topic_name === 'string' ? entry.topic_name.trim() : '';
+      if (!name) continue;
+      const index = Number.isFinite(Number(entry?.topic_index)) ? Number(entry.topic_index) : 0;
+      const rank = Number.isFinite(Number(entry?.rank)) ? Number(entry.rank) : 0;
+      const flag = Number(entry?.rank_flag);
+      const trend = flag > 0 ? 1 : flag < 0 ? -1 : 0;
+      const category = typeof entry?.category === 'string' ? entry.category.trim() : '';
+      const existing = byName.get(name);
+      if (!existing || index > existing.index) {
+        byName.set(name, { name, index, rank, trend, board, category });
+      }
+    }
+  }
+  return [...byName.values()];
+}
+
 // This is the complete surface used by the embedded ExploreWorkspace. Browser login,
 // pairing, account management and arbitrary collector paths never enter this bridge.
 export class ExploreWorkspaceBridge {
-  constructor({ collector, session, config }) {
-    Object.assign(this, { collector, session, config });
+  constructor({ collector, session, config, db = null }) {
+    Object.assign(this, { collector, session, config, db });
     this.reset();
   }
   reset({ release = false } = {}) {
@@ -58,6 +174,7 @@ export class ExploreWorkspaceBridge {
     this.sessionAccountId = null;
     this.sessions = new Map();
     this.jobs = new Map();
+    this.liveHotTopicsCache = null;
   }
   async checkAccount(expected) {
     const result = await this.session.status();
@@ -71,7 +188,7 @@ export class ExploreWorkspaceBridge {
     if (expected && expected !== identity) throw unavailable();
     return this.sessions;
   }
-  async request(envelope, signal) {
+  async request(envelope, signal, { llm } = {}) {
     object(envelope, ['route','method','values','account']);
     let { route, method, values = {} } = envelope;
     if (typeof route !== 'string' || !/^\/v1\/[A-Za-z0-9/-]{1,160}$/.test(route) || !['GET','POST','DELETE'].includes(method)) throw invalid();
@@ -86,17 +203,46 @@ export class ExploreWorkspaceBridge {
       if (!readKinds.has(values.kind) || ('query' in values && !validText(values.query, 200))
         || ['id','commentId'].some(key => key in values && !idPattern.test(values[key]))) throw invalid();
       if (values.sessionId) known(sessions, values.sessionId);
-      const result = await this.collector.read(values);
+      const shouldRecordSearch = ['videos', 'users'].includes(values.kind) && !values.sessionId && Boolean(values.query);
+      const recordSearchSafe = resultCount => {
+        if (!shouldRecordSearch) return;
+        try { this.db?.recordExploreSearch?.(values.query, { kind: values.kind, resultCount }); } catch { /* ignore history persistence errors */ }
+      };
+      let result;
+      try {
+        result = await this.collector.read(values);
+      } catch (error) {
+        if (!['invalid_explore_request', 'login_required', 'douyin_signed_out'].includes(error?.code)) {
+          recordSearchSafe(null);
+        }
+        throw error;
+      }
       const closedDuringRead = values.sessionId && !sessions.has(values.sessionId);
       if (operation.aborted || closedDuringRead) {
         // A canceled continuation still belongs to the visible list. Only reclaim an unowned session.
         if (result.sessionId && !this.sessions.has(result.sessionId)) {
           await this.collector.closeSession([result.sessionId]).catch(() => {});
         }
+        recordSearchSafe(null);
         throw unavailable();
       }
-      remember(sessions, result.sessionId, true);
-      return dropOffTopic(result, values);
+      const priorSession = values.sessionId ? sessions.get(values.sessionId) : null;
+      const sessionState = priorSession && result.sessionId === values.sessionId
+        ? priorSession
+        : {
+          kind: values.kind,
+          query: values.query || priorSession?.query || null,
+          workId: values.id || priorSession?.workId || null,
+          commentId: values.commentId || priorSession?.commentId || null,
+          archivedWorks: new Set(),
+          archivedAccounts: new Set(),
+          archivedComments: new Set(),
+        };
+      remember(sessions, result.sessionId, sessionState);
+      const filtered = dropOffTopic(result, values);
+      recordSearchSafe(Array.isArray(filtered?.items) ? filtered.items.length : null);
+      archiveExploreResult(this.db, values, filtered, sessionState);
+      return filtered;
     }
     if (method === 'POST' && route === '/v1/explore/close') {
       object(values, ['sessionIds']);
@@ -134,8 +280,8 @@ export class ExploreWorkspaceBridge {
         const { kind, withFrames, title, engine } = values;
         values = { kind, withFrames, title, engine };
         if (kind !== 'transcript') {
-          const { enabled, model, baseUrl, apiKey } = this.config.llm || {};
-          if (!enabled || !model || !baseUrl) throw new CollectorError('llm_not_configured', '请在工作台管理设置中启用并配置 LLM 后再解析。', 409);
+          const { enabled, model, baseUrl, apiKey } = llm ?? this.config.llm ?? {};
+          if (!enabled || !model || !baseUrl) throw new CollectorError('llm_not_configured', '未检测到可用的 DSH 全局大模型配置，请先在 DSH 设置 → 模型 中完成配置后再解析。', 409);
           // Only the explicitly configured model endpoint is used, never a renderer-supplied endpoint or credential.
           values.config = { model, baseUrl, apiKey, runtime: 'api' };
         }
@@ -197,5 +343,38 @@ export class ExploreWorkspaceBridge {
     }
     if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) throw invalid();
     return this.collector.workspaceRequest('GET', '/v1/downloads/' + id + '/' + kind + (query.size ? '?' + query : ''), undefined, { range, signal: operation });
+  }
+  async readLiveHotTopics({ refresh = false, signal } = {}) {
+    try {
+      const status = await this.session.status();
+      if (status?.state !== 'connected' || typeof this.collector?.workspaceRequest !== 'function') {
+        return { status: 'unavailable', items: [] };
+      }
+      const identity = status.accountId || status.name || 'active';
+      if (identity !== this.owner) {
+        this.reset();
+        this.owner = identity;
+      }
+      this.sessionAccountId = status.accountId || null;
+      const now = Date.now();
+      const cached = this.liveHotTopicsCache;
+      if (!refresh && cached && cached.identity === identity && now - cached.at < HOT_TOPICS_CACHE_MS) {
+        return { status: 'ok', items: cached.items };
+      }
+      const timeout = AbortSignal.timeout(HOT_TOPICS_TIMEOUT_MS);
+      const opSignal = signal ? AbortSignal.any([signal, timeout, this.lifetime.signal]) : AbortSignal.any([timeout, this.lifetime.signal]);
+      const response = await this.collector.workspaceRequest('POST', '/v1/creator/read', {
+        requests: [{ key: 'index_hot_topic' }],
+      }, { signal: opSignal });
+      if (!response?.ok) return { status: 'unavailable', items: [] };
+      const payload = await response.json().catch(() => null);
+      const raw = payload?.results?.[0]?.data;
+      const items = normalizeLiveTopics(raw);
+      if (!items.length) return { status: 'unavailable', items: [] };
+      this.liveHotTopicsCache = { identity, at: Date.now(), items };
+      return { status: 'ok', items };
+    } catch {
+      return { status: 'unavailable', items: [] };
+    }
   }
 }

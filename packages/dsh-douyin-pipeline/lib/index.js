@@ -2,8 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { TOOLS } from './tools.js'
-import { requestPipeline, requestPipelineRaw } from './pipeline.js'
+import { requestPipeline, requestPipelineRaw, setActiveLlmBridge } from './pipeline.js'
 import { buildReportHtml } from './report-export.js'
+import { createDshLlmBridge } from './dsh-llm-bridge.js'
 
 export const name = 'douyin'
 export const inject = ['tools', 'webServer', 'skills']
@@ -11,6 +12,7 @@ const BASE = '/douyin-pipeline'
 const WRITE_METHODS = new Set(['POST', 'PATCH', 'DELETE'])
 // 静态资源显式白名单：新增脚本、样式或字体都必须登记在这里，否则一律 404。
 const assets = new Map([
+  ['/creator.js', ['creator.js', 'text/javascript']], ['/creator.css', ['creator.css', 'text/css']],
   ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/exchange.js', ['exchange.js', 'text/javascript']],
   ['/med-studio.js', ['med-studio.js', 'text/javascript']], ['/components.js', ['components.js', 'text/javascript']],
   ['/report-view.js', ['report-view.js', 'text/javascript']], ['/router.js', ['router.js', 'text/javascript']],
@@ -20,6 +22,11 @@ const assets = new Map([
   ['/explore/index.html', ['explore/index.html', 'text/html']],
   ['/explore/explore.js', ['explore/explore.js', 'text/javascript']],
   ['/explore/explore.css', ['explore/explore.css', 'text/css']],
+  ['/explore/workbench.css', ['explore/workbench.css', 'text/css']],
+  ['/living-report-host.js', ['living-report-host.js', 'text/javascript']],
+  ['/living-report/index.html', ['living-report/index.html', 'text/html']],
+  ['/living-report/living-report.js', ['living-report/living-report.js', 'text/javascript']],
+  ['/living-report/living-report.css', ['living-report/living-report.css', 'text/css']],
   ['/settings.js', ['settings.js', 'text/javascript']],
   ['/material-library.js', ['material-library.js', 'text/javascript']],
   ['/video-breakdown.js', ['video-breakdown.js', 'text/javascript']],
@@ -43,9 +50,27 @@ function upstreamTarget(path, params) {
   return search ? `${path}?${search}` : path
 }
 const routes = [
+  [/^\/creator$/, ['GET'], []],
+  [/^\/creator\/trends$/, ['GET'], ['refresh']],
+  [/^\/creator\/providers$/, ['GET'], []],
+  [/^\/creator\/templates$/, ['GET', 'POST'], []],
+  [/^\/creator\/templates\/[a-f0-9-]{36}$/, ['GET', 'DELETE'], []],
+  [/^\/creator\/templates\/[a-f0-9-]{36}\/use$/, ['POST'], []],
+  [/^\/creator\/jobs$/, ['GET'], ['projectId']],
+  [/^\/creator\/jobs\/[a-f0-9-]{36}$/, ['GET'], []],
+  [/^\/creator\/jobs\/[a-f0-9-]{36}\/cancel$/, ['POST'], []],
+  [/^\/creator\/archives\/import$/, ['POST'], []],
+  [/^\/creator\/(brand|projects|import)$/, ['POST'], []],
+  [/^\/creator\/media\/[a-f0-9-]{36}$/, ['PATCH'], []],
+  [/^\/creator\/projects\/[a-f0-9-]{36}$/, ['GET','PATCH','DELETE'], ['revision']],
+  [/^\/creator\/projects\/[a-f0-9-]{36}\/(adapt|rewrite|render|generate)$/, ['POST'], []],
+  [/^\/creator\/projects\/[a-f0-9-]{36}\/(subtitles|archive)$/, ['GET'], ['assets']],
   [/^\/explore\/request$/, ['POST'], []],
+  [/^\/explore\/hot-topics$/, ['GET'], ['category', 'refresh', 'limit']],
+  [/^\/living-report\/snapshot$/, ['GET'], []],
+  [/^\/living-report\/sync$/, ['POST'], []],
   [/^\/materials$/, ['GET'], ['q','kind','status','limit','offset']],
-  [/^\/breakdowns$/, ['GET','POST'], ['limit','offset']],
+  [/^\/breakdowns$/, ['GET','POST'], ['limit','offset','type','workId','downloadId']],
   [/^\/breakdowns\/[a-f0-9-]{36}$/, ['GET'], []],
   [/^\/breakdowns\/[a-f0-9-]{36}\/clone$/, ['POST'], []],
   [/^\/analysis$/, ['GET'], ['workId', 'breakdownId']],
@@ -70,7 +95,9 @@ const routes = [
   [/^\/works\/\d{1,30}\/comments(?:\.csv)?$/, ['GET', 'DELETE'], []],
   [/^\/health$/, ['GET'], []],
   [/^\/douyin\/session$/, ['GET'], []],
-  [/^\/douyin\/session\/(login|logout|open)$/, ['POST'], []],
+  [/^\/douyin\/session\/(sources|qrcode)$/, ['GET'], []],
+  [/^\/douyin\/session\/verification$/, ['GET', 'POST'], []],
+  [/^\/douyin\/session\/(login|logout|open|connect|confirm|cancel|login-window|activate)$/, ['POST'], []],
   [/^\/jobs\/[a-zA-Z0-9_-]{1,128}\/retry$/, ['POST'], []],
   [/^\/keywords$/, ['GET', 'POST'], []],
   [/^\/keywords\/\d{1,20}$/, ['PATCH', 'DELETE'], []],
@@ -88,14 +115,14 @@ const routes = [
   [/^\/soyoung\/(parse|seed-keywords)$/, ['POST'], []],
   [/^\/downloads$/, ['GET', 'POST'], ['workId', 'limit']],
   [/^\/downloads\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
-  [/^\/studio\/blueprints$/, ['GET'], ['kind', 'workId', 'limit']],
+  [/^\/studio\/blueprints$/, ['GET'], ['kind', 'workId', 'limit', 'offset']],
   [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'DELETE'], []],
-  [/^\/studio\/(hook-lab|topic-radar|clone-plan|compliance-check)$/, ['POST'], []],
-  [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}\/export$/, ['POST'], []],
-  [/^\/studio\/credentials$/, ['GET', 'POST'], []],
-  [/^\/redfox\/search$/, ['POST'], []],
   [/^\/assets$/, ['GET', 'POST'], ['soyoungSlug', 'authorizationStatus', 'source', 'limit']],
   [/^\/assets\/[a-zA-Z0-9_-]{1,128}$/, ['GET', 'PATCH', 'DELETE'], []],
+  [/^\/studio\/blueprints\/[a-zA-Z0-9_-]{1,128}\/export$/, ['POST'], []],
+  // 证照清单：运营人员本地填报的发布门禁凭据（落库前加密，见 douyin-pipeline-backend db.mjs）。
+  [/^\/studio\/credentials$/, ['GET', 'POST'], []],
+  [/^\/studio\/(hook-lab|topic-radar|clone-plan|benchmark-compare|compliance-check)$/, ['POST'], []],
 ]
 
 function fail(message, status) { return Object.assign(new Error(message), { status }) }
@@ -152,7 +179,7 @@ export async function readJson(req, limit = 65_536) {
 }
 
 // requestUpstream：转发到本机管道服务的调用（可注入，测试用）；与工作台前端 app.js 里的 request 不是同一个函数。
-export function createHandler({ requestUpstream = requestPipeline, requestRaw = requestPipelineRaw, exportHtml = buildReportHtml, assets: assetMap = assets } = {}) {
+export function createHandler({ requestUpstream = requestPipeline, requestRaw = requestPipelineRaw, exportHtml = buildReportHtml, assets: assetMap = assets, llmBridge = null } = {}) {
   return async function handler(req, res) {
     try {
       if (!req.url?.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\') || /%2e|%2f|%5c/i.test(req.url.split('?')[0])) throw fail('无效请求路径', 400)
@@ -197,6 +224,15 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
         const html = await exportHtml(JSON.parse(result.text))
         return respond(res, 200, html, 'text/html; charset=utf-8', { 'content-disposition': `attachment; filename="douyin-review-${reportExport[1]}.html"` })
       }
+      const blueprintExport = rest.match(/^\/api\/studio\/blueprints\/([0-9a-f-]{36})\/export\.html$/)
+      if (blueprintExport) {
+        if (req.method !== 'GET' || url.search) throw fail('导出请求无效', 405)
+        const result = await requestUpstream('GET', `/studio/blueprints/${blueprintExport[1]}/export.html`)
+        if (result.status !== 200) return respond(res, result.status, result.text)
+        return respond(res, 200, result.text, 'text/html; charset=utf-8', {
+          'content-disposition': `attachment; filename="med-sop-${blueprintExport[1].slice(0, 8)}.html"`,
+        })
+      }
       if (rest.startsWith('/api/')) {
         const path = rest.slice(4)
         const route = routes.find(([pattern]) => pattern.test(path))
@@ -205,11 +241,16 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
         // 清空作品评论只对无后缀路径生效；`.csv` 是导出，只读
         if (req.method === 'DELETE' && path.endsWith('.csv')) throw fail('CSV 导出接口不可删除', 405)
         for (const key of url.searchParams.keys()) {
+          if (key === 'revision' && req.method !== 'DELETE') throw fail('仅在删除项目时通过查询参数指定版本', 400)
           if (!route[2].includes(key) || url.searchParams.getAll(key).length !== 1) throw fail('不支持的查询参数', 400)
           if (url.searchParams.get(key).length > 2048) throw fail('查询参数过长', 400)
         }
         // DELETE 语义上无请求体：带不带 Content-Type 都放行，body 透传 undefined。
-        const body = WRITE_METHODS.has(req.method) && req.method !== 'DELETE' ? await readJson(req, path === '/imports/excel/preview' ? 3 * 1024 * 1024 : 65_536) : undefined
+        const bodyLimit = path === '/imports/excel/preview' ? 3 * 1024 * 1024
+          : path === '/creator/import' ? 33 * 1024 * 1024
+          : path === '/creator/archives/import' ? 70 * 1024 * 1024
+          : /^\/creator\/projects\/[a-f0-9-]{36}\/render$/.test(path) ? 16 * 1024 * 1024 : 65_536
+        const body = WRITE_METHODS.has(req.method) && req.method !== 'DELETE' ? await readJson(req, bodyLimit) : undefined
         const abort = new AbortController()
         const stop = () => { if (!res.writableEnded) abort.abort() }
         res.once('close', stop)
@@ -227,7 +268,15 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
               'content-disposition': result.contentDisposition || 'attachment; filename="douyin-data.csv"',
             })
           }
-          const result = await requestUpstream(req.method, target, body, { signal: abort.signal, ...(path === '/explore/request' ? { timeoutMs: 180000 } : {}) })
+          const upstreamTimeout = path === '/douyin/session/connect' ? 420_000
+            : path === '/douyin/session/confirm' ? 300_000
+            : path === '/explore/request' ? 180_000
+            : path === '/creator/archives/import' ? 300_000
+            : /^\/creator\/projects\/[a-f0-9-]{36}\/archive$/.test(path) ? 300_000
+            : path === '/douyin/session/activate' ? 65_000
+            : undefined
+          const upstreamOptions = { signal: abort.signal, ...(upstreamTimeout ? { timeoutMs: upstreamTimeout } : {}), ...(llmBridge ? { llmBridge } : {}) }
+          const result = await requestUpstream(req.method, target, body, upstreamOptions)
           return respond(res, result.status, result.text, csv && result.status === 200 ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
             csv && result.status === 200 ? { 'content-disposition': 'attachment; filename="douyin-data.csv"' } : {})
         } finally { res.off('close', stop) }
@@ -249,8 +298,8 @@ export function createHandler({ requestUpstream = requestPipeline, requestRaw = 
         'cache-control': 'no-store, must-revalidate',
         // 页面没有内联脚本、内联样式块，也不写 style 属性：脚本和样式只来自上面白名单里的随包文件，
         // 所以不需要放行任何内联内容（nonce 与 style-src-attr 'unsafe-inline' 都不开）。
-        'content-security-policy': rest === '/explore/index.html'
-          ? "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob: https://*.douyinpic.com https://*.byteimg.com https://*.douyincdn.com https://*.douyinvod.com https://*.bytedance.com https://*.bytedance.net https://*.amemv.com https://*.pstatp.com; media-src 'self' blob: https://*.douyinvod.com https://*.douyincdn.com; font-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+        'content-security-policy': rest === '/explore/index.html' || rest === '/living-report/index.html'
+          ? "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob: https://*.douyinpic.com https://*.byteimg.com https://*.douyincdn.com https://*.douyinvod.com https://*.bytedance.com https://*.bytedance.net https://*.amemv.com https://*.pstatp.com https://*.ibytedtos.com https://*.snssdk.com; media-src 'self' blob: https://*.douyinvod.com https://*.douyincdn.com; font-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
           : `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'`,
       })
     } catch (error) {
@@ -268,6 +317,7 @@ export function bundledSkills() {
     ['med-topic-radar', '基于新氧医美百科(soyoung.com/itemk)项目图谱与抖音热门互动数据生成高转化医美自媒体热点选题。'],
     ['douyin-media-dl', '通过本机采集助手采集抖音作品并异步下载无水印视频/图文素材到本地。'],
     ['med-clone-studio', '结合医美三大IP人设（医生/美学顾问/求美日志）生成爆款结构合规克隆分镜脚本与医疗违禁词自检。'],
+    ['video-watch', '基于轻量关键帧抽样与切点节奏的短视频视听证据拆解、多标杆横向对照与医美克隆方向规划（借鉴 claude-video /watch 方法论）。'],
   ]
   return definitions.map(([skillName, description]) => {
     const locator = new URL(`../skills/${skillName}/SKILL.md`, import.meta.url)
@@ -278,8 +328,16 @@ export function bundledSkills() {
 }
 
 export function apply(ctx) {
+  const llmBridge = createDshLlmBridge(ctx)
+  ctx.effect(() => {
+    setActiveLlmBridge(llmBridge)
+    return () => {
+      setActiveLlmBridge(null)
+      void llmBridge.close()
+    }
+  }, 'douyin-dsh-llm-bridge')
   for (const tool of TOOLS) ctx.effect(() => ctx.tools.register(tool))
-  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: BASE, handler: createHandler() }), 'douyin-workbench-route')
+  ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: BASE, handler: createHandler({ llmBridge }) }), 'douyin-workbench-route')
   const candidates = bundledSkills()
   ctx.effect(() => ctx.skills.registerProvider(() => ({
     name: 'dsh-douyin-pipeline',

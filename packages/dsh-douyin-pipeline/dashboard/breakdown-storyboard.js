@@ -1,6 +1,6 @@
 // 爆款拆解页的结构化渲染。
-// 结构与字段对齐 xianyu110/ecommerce-video-skills 的 viral-remake（8 维拆解 + 5-beat 节拍）
-// 与 selling-point-storyboard（逐镜分镜表列），把逐镜头证据渲染成人能读的结构，而不是一堆六维文本。
+// 结构与字段对齐 xianyu110/ecommerce-video-skills 的 viral-remake（8 维拆解 + 5-beat 节拍）、
+// selling-point-storyboard（逐镜分镜表列）以及 claude-video /watch 的黄金前 3 秒与切点节奏可视条。
 import { escapeHtml as esc } from './report-view.js'
 
 export const BEATS = [
@@ -30,7 +30,7 @@ const HOOK_TYPES = [
 
 const EMOTIONS = [
   { key: '吐槽避坑', pattern: /吐槽|避坑|别再|误区|坑/ },
-  { key: '冷静讲解', pattern: /原理|机制|数据|原理|逻辑|原理/ },
+  { key: '冷静讲解', pattern: /原理|机制|数据|逻辑/ },
   { key: '安利推荐', pattern: /推荐|建议|可以试试|值得/ },
   { key: '紧迫感', pattern: /赶紧|别错过|最后一天|限时|抓紧/ },
   { key: '轻松闲聊', pattern: /哈哈|其实吧|说白了/ },
@@ -43,6 +43,56 @@ export const clock = seconds => {
 }
 
 const textOf = shot => [shot?.visual, shot?.subtitles, shot?.typography, shot?.overlays, shot?.editing, shot?.sound].filter(value => typeof value === 'string' && value.trim()).join(' ')
+
+export function renderCutRhythmBar(shots, duration, report = {}) {
+  const list = Array.isArray(shots) ? shots : []
+  if (!list.length) return ''
+  const totalDur = Number.isFinite(duration) && duration > 0 ? duration : (list.at(-1)?.end || list.length)
+  const avgSec = report.cutRhythm?.avgShotSeconds ?? Number((totalDur / list.length).toFixed(2))
+  const goldenCuts = report.cutRhythm?.golden3sCuts ?? list.filter((s, idx) => idx > 0 && Number(s.start) <= 3.0).length
+  const engineLabel = report.engine === 'watch-lite' ? 'Watch-Lite 纯 FFmpeg 抽帧' : report.engine === 'rea-video' ? 'Rea-Video 视听引擎' : '本地镜头拆解'
+
+  const width = 600
+  const height = 28
+  const goldenWidth = Math.min(width, Math.max(20, Math.round((Math.min(3, totalDur) / totalDur) * width)))
+
+  const segs = list.map((shot, idx) => {
+    const s = Number.isFinite(shot.start) ? shot.start : 0
+    const e = Number.isFinite(shot.end) ? shot.end : totalDur
+    const x = Number(((s / totalDur) * width).toFixed(1))
+    const w = Math.max(4, Number((((e - s) / totalDur) * width).toFixed(1)))
+    const toneClass = idx === 0 ? 'rhythm-hook' : s < 3 ? 'rhythm-early' : idx % 2 === 0 ? 'rhythm-even' : 'rhythm-odd'
+    return `<rect x="${x}" y="8" width="${w}" height="14" rx="2" class="rhythm-seg ${toneClass}"><title>镜头 ${idx + 1}: ${clock(s)}-${clock(e)}</title></rect>`
+  }).join('')
+
+  const ticks = list.slice(1).map((shot, idx) => {
+    const x = Number(((Number(shot.start) / totalDur) * width).toFixed(1))
+    return `<line x1="${x}" y1="4" x2="${x}" y2="25" class="rhythm-cut"><title>切点 #${idx + 1} @ ${clock(shot.start)}</title></line>`
+  }).join('')
+
+  const buttons = list.map((shot, idx) =>
+    `<button type="button" class="rhythm-jump-btn" data-shot-jump="${idx}">${String(idx + 1).padStart(2, '0')} · ${clock(shot.start)}</button>`,
+  ).join('')
+
+  return `<section class="rhythm-card" aria-label="剪辑切点与黄金3秒节奏图">
+    <div class="rhythm-head">
+      <h3>切点节奏与黄金 3 秒锚点</h3>
+      <div class="rhythm-stats">
+        <span class="tag">${esc(engineLabel)}</span>
+        <span class="tag">共 ${list.length} 镜</span>
+        <span class="tag">平均 ${esc(avgSec)} 秒/镜</span>
+        <span class="tag">前 3 秒 ${goldenCuts} 次换镜</span>
+      </div>
+    </div>
+    <svg class="rhythm-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="全片时长 ${clock(totalDur)}，共 ${list.length} 个镜头切换">
+      <rect x="0" y="2" width="${goldenWidth}" height="4" rx="2" class="rhythm-golden-zone"/>
+      ${segs}
+      ${ticks}
+    </svg>
+    <div class="rhythm-legend"><span>浅色顶条：黄金 0–3 秒抓停区</span><span>竖线：镜头切点</span></div>
+    <div class="rhythm-jumps" role="group" aria-label="按时间跳镜">${buttons}</div>
+  </section>`
+}
 
 export function deriveBeats(shots) {
   const list = Array.isArray(shots) ? shots : []

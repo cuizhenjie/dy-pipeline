@@ -20,6 +20,23 @@ export function EmptyState(text, { columns } = {}) {
   const content = `<div class="empty-state" role="status"><svg class="icon empty-icon" aria-hidden="true"><use href="#i-empty"/></svg><p>${escapeHtml(text)}</p></div>`
   return columns ? `<tr><td colspan="${columns}">${content}</td></tr>` : content
 }
+export function LoadingState(title, detail = '', { steps = [], activeStep = 0, progressStage = '', meta = '' } = {}) {
+  const barClass = progressStage ? `progress-bar is-stage-${escapeHtml(progressStage)}` : 'progress-bar is-indeterminate'
+  const stepList = steps.length
+    ? `<ol class="progress-steps">${steps.map((label, idx) => {
+      const cls = idx < activeStep ? 'is-done' : idx === activeStep ? 'is-active' : 'is-pending'
+      return `<li class="progress-step ${cls}">${escapeHtml(label)}</li>`
+    }).join('')}</ol>`
+    : ''
+  return `<div class="loading-panel" role="status" aria-live="polite">
+    <span class="loading-spinner" aria-hidden="true"></span>
+    <strong class="loading-panel-title">${escapeHtml(title)}</strong>
+    ${detail ? `<p class="loading-panel-detail">${escapeHtml(detail)}</p>` : ''}
+    <div class="progress-track"><span class="${barClass}"></span></div>
+    ${meta ? `<small class="loading-panel-meta">${escapeHtml(meta)}</small>` : ''}
+    ${stepList}
+  </div>`
+}
 export function Table(body, html) {
   body.innerHTML = html
   const table = body.closest('table')

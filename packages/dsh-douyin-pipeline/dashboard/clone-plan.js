@@ -1,7 +1,7 @@
 // 克隆入口：调用内部克隆视频 skill（med-clone-studio 的 douyin_med_studio clone_plan），
-// 把一条对标作品换成自己人设与项目的 5 镜合规分镜，并给出对标判断与续集选题。
+// 把一条对标作品换成自己人设与项目的 5 镜合规双栏分镜，并支持单文件离线 HTML 交付。
 import { escapeHtml as esc } from './report-view.js'
-import { Modal } from './components.js'
+import { LoadingState, Modal } from './components.js'
 
 const PERSONAS = [
   { id: 'doctor_ip', label: '执业医生专业科普 IP' },
@@ -49,26 +49,32 @@ export function createClonePlan({ request, withBusy, announce, reportError }) {
     const payload = blueprint?.payload || {}
     const bench = payload.worthBenchmarking || {}
     const shots = payload.shots || []
-    const rows = shots.map(shot => `<tr>
-      <td><strong>${esc(shot.timeRange)}</strong></td>
-      <td>${esc(shot.visual)}</td>
-      <td>${esc(shot.voiceover)}</td>
-      <td><span class="tag">${esc(shot.overlayText)}</span></td>
-    </tr>`).join('')
+    const rows = shots.map(shot => {
+      const ref = shot.originalRef || {}
+      const frameUrl = ref.breakdownId && ref.frame && /^frame-\d{3}\.jpg$/i.test(ref.frame)
+        ? `/douyin-pipeline/api/breakdowns/${encodeURIComponent(ref.breakdownId)}/assets/${encodeURIComponent(ref.frame)}`
+        : ''
+      return `<tr>
+        <td><strong>${esc(shot.timeRange)}</strong><small>${esc(shot.beatLabel || '')}</small></td>
+        <td class="shot-ref-cell">${frameUrl ? `<img class="ref-thumb" loading="lazy" src="${esc(frameUrl)}" alt="原片参考帧">` : ''}<div><strong>原片 ${esc(ref.timeRange || shot.timeRange)}</strong><small>${esc(ref.editingNote || '')}</small><p>${esc(ref.visualSummary || '')}</p></div></td>
+        <td><p><strong>画面：</strong>${esc(shot.visual)}</p><p><strong>口播：</strong>${esc(shot.voiceover)}</p><div class="tags"><span class="tag">花字：${esc(shot.overlayText)}</span>${(shot.remixTechniques || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div></td>
+      </tr>`
+    }).join('')
     const follow = (payload.followUpTopics || []).map(topic => `<li>${esc(topic)}</li>`).join('')
     const borrow = (bench.borrowStructure || []).map(item => `<li>${esc(item)}</li>`).join('')
     const replace = (bench.replaceContent || []).map(item => `<li>${esc(item)}</li>`).join('')
     const prompt = payload.agentDeepPrompt || ''
+    const exportHref = blueprint?.blueprint_id ? `/douyin-pipeline/api/studio/blueprints/${encodeURIComponent(blueprint.blueprint_id)}/export.html` : ''
     result.innerHTML = `
-      <div class="card-heading"><div><h3>${esc(blueprint.title || '合规克隆方案')}</h3><small class="mono">${esc(blueprint.blueprint_id || '')}</small></div><div><span class="tag">人设：${esc(payload.persona?.label || '')}</span>${payload.targetProject ? `<span class="tag">项目：${esc(payload.targetProject.name || '')}</span>` : ''}</div></div>
+      <div class="card-heading"><div><h3>${esc(blueprint.title || '合规克隆方案')}</h3><small class="mono">${esc(blueprint.blueprint_id || '')}</small></div><div class="cell-actions"><span class="tag">人设：${esc(payload.persona?.label || '')}</span>${payload.targetProject ? `<span class="tag">项目：${esc(payload.targetProject.name || '')}</span>` : ''}${exportHref ? `<a class="button" href="${esc(exportHref)}" download>导出离线 SOP (.html)</a>` : ''}</div></div>
       <p class="helper">${esc(bench.verdict || '')}${payload.benchmarkWork ? ' · 对标作品 ' + esc(payload.benchmarkWork.aweme_id || '') : ''}</p>
       ${complianceHtml(payload.compliance)}
       <div class="matrix-columns">
         <div class="scope-note"><strong>借用结构（可复用）</strong><ul>${borrow}</ul></div>
         <div class="scope-note"><strong>替换内容（严禁搬运）</strong><ul>${replace}</ul></div>
       </div>
-      <h4>5 镜逐秒合规克隆分镜表</h4>
-      <div class="table-wrap"><table><thead><tr><th>时间轴</th><th>镜头画面</th><th>合规口播台词</th><th>屏幕花字</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <h4>原片参考 vs 我方医美合规 · 双栏分镜表</h4>
+      <div class="table-wrap"><table class="dual-storyboard"><thead><tr><th>时间 / 节拍</th><th>原片参考（仅借节奏）</th><th>我方原创合规分镜</th></tr></thead><tbody>${rows}</tbody></table></div>
       <h4>系列化续集选题</h4><ol>${follow}</ol>
       ${prompt ? `<div class="scope-note"><strong>精修提示词（可复制给对话助手）</strong><p>${esc(prompt)}</p><div class="card-actions"><button type="button" data-copy-prompt>复制提示词</button></div></div>` : ''}
       <p class="helper">方案已存入蓝图库，可在「AI 选题与拆解 → 历史方案」里回看。</p>`
@@ -76,6 +82,7 @@ export function createClonePlan({ request, withBusy, announce, reportError }) {
 
   async function generate() {
     if (!target?.workId) return
+    result.innerHTML = LoadingState('正在生成双栏合规克隆分镜…', '正在结合所选人设、医美项目与原片节奏生成 5 镜脚本并执行违禁词自检。')
     const body = {
       workId: target.workId,
       persona: form.elements.persona.value,
@@ -85,7 +92,7 @@ export function createClonePlan({ request, withBusy, announce, reportError }) {
     if (slug) body.soyoungSlug = slug
     const { blueprint } = await request('/studio/clone-plan', { method: 'POST', body })
     renderPlan(blueprint)
-    announce?.('克隆方案已生成，可在方案里继续精修口播与花字。')
+    announce?.('双栏克隆方案已生成，可导出离线 SOP HTML 或继续精修口播与花字。')
   }
 
   async function open({ workId, workTitle } = {}) {
@@ -107,6 +114,7 @@ export function createClonePlan({ request, withBusy, announce, reportError }) {
       try {
         await generate()
       } catch (error) {
+        result.replaceChildren()
         errorBox.textContent = error.message || '克隆方案生成失败，请检查医美词库与模型设置。'
         errorBox.hidden = false
         reportError?.(error)

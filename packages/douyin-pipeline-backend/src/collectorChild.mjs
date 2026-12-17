@@ -18,6 +18,7 @@ if (!launch || typeof launch.command !== "string" || !launch.command.trim()
 
 const child = spawn(launch.command, launch.args, {
   cwd: launch.cwd || undefined,
+  windowsHide: true,
   stdio: ["inherit", "pipe", "pipe"],
 });
 // 把采集器 pid 报告给管道：包装进程自身被 SIGKILL 时，管道据此清理孤儿采集器。

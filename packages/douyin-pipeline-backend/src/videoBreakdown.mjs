@@ -1,13 +1,15 @@
 import { execFile, spawn } from 'node:child_process';
 import { access, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 export { buildCloneProject, exportBreakdownMarkdown } from './videoBreakdownExport.mjs';
+export { analyzeVideoWatchLite, computeCutRhythm } from './videoWatchLite.mjs';
 import { exportBreakdownMarkdown } from './videoBreakdownExport.mjs';
+import { analyzeVideoWatchLite, computeCutRhythm } from './videoWatchLite.mjs';
 
 const exec = promisify(execFile);
 const worker = fileURLToPath(new URL('./third_party/rea_breakdown.py', import.meta.url));
@@ -69,7 +71,7 @@ export async function runBreakdownTool(binary, args, { cwd, env, signal, timeout
     if (stopError) throw stopError;
     if (stopReason) throw stopReason;
     if (status.code !== 0) throw Object.assign(new Error('媒体工具退出'), { code: status.code, signal: status.exitSignal, stderr: Buffer.concat(stderr).toString('utf8') });
-    return { stdout: Buffer.concat(stdout).toString('utf8') };
+    return { stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -79,15 +81,23 @@ export async function runBreakdownTool(binary, args, { cwd, env, signal, timeout
 function mediaEnvironment() {
   const paths = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   if (process.platform === 'darwin') paths.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin');
+  // 包内随附的 FFmpeg 运行时（backend/runtime/ffmpeg/<platform-arch>/）优先于宿主 PATH：
+  // Windows 打包机/用户机不装 FFmpeg 也能完成拆解（见 scripts/prepare-ffmpeg-runtime.mjs）。
+  const bundled = path.resolve(fileURLToPath(new URL('../../runtime/ffmpeg', import.meta.url)), `${process.platform}-${process.arch}`);
+  if (existsSync(bundled)) paths.unshift(bundled);
   return { ...process.env, PATH: [...new Set(paths)].join(path.delimiter), PYTHONIOENCODING: 'utf-8', OMP_THREAD_LIMIT: '1', OPENBLAS_NUM_THREADS: '1' };
 }
 
-async function findRuntime(env, signal) {
+async function ensureFfmpegRuntime(env, signal) {
   const options = { env, signal, timeout: 15_000, maxBuffer: 256_000 };
   for (const binary of ['ffmpeg', 'ffprobe']) {
     try { await runBreakdownTool(binary, ['-version'], options); }
     catch { signal?.throwIfAborted(); throw failure('拆解需要 FFmpeg 和 ffprobe。请安装 FFmpeg 后重试。', 503); }
   }
+}
+
+async function findOptionalPythonRuntime(env, signal) {
+  const options = { env, signal, timeout: 15_000, maxBuffer: 256_000 };
   const candidates = [process.env.REA_VIDEO_PYTHON, process.platform === 'win32' ? 'python' : 'python3'];
   if (process.platform !== 'win32') candidates.push(path.join(os.homedir(), '.pyenv', 'shims', 'python3'));
   for (const binary of new Set(candidates.filter(Boolean))) {
@@ -96,7 +106,7 @@ async function findRuntime(env, signal) {
       return binary;
     } catch { signal?.throwIfAborted(); }
   }
-  throw failure('rea-video 需要 Python 3.10 以上、numpy 和 opencv-python-headless。可通过 REA_VIDEO_PYTHON 指定已安装依赖的解释器。', 503);
+  return null;
 }
 
 function analysisError(error) {
@@ -140,16 +150,21 @@ export async function analyzeVideo({ filePath, workDir, sourceUrl, title = '', d
   const file = await realpath(filePath).catch(() => { throw failure('找不到下载的视频文件。', 404); });
   if (!(await stat(file)).isFile()) throw failure('需要可读取的本地视频文件。');
   const env = mediaEnvironment();
-  const python = await findRuntime(env, signal);
+  await ensureFfmpegRuntime(env, signal);
+  const python = await findOptionalPythonRuntime(env, signal);
   await mkdir(workDir, { recursive: true });
   const dir = await realpath(workDir);
   let report;
-  try {
-    const { stdout } = await runBreakdownTool(python, ['-E', '-B', '-X', 'utf8', worker, file, dir], {
-      env, cwd: dir, signal, timeout: 900_000, maxBuffer: 8 * 1024 * 1024,
-    });
-    report = JSON.parse(stdout);
-  } catch (error) { signal?.throwIfAborted(); throw analysisError(error); }
+  if (python) {
+    try {
+      const { stdout } = await runBreakdownTool(python, ['-E', '-B', '-X', 'utf8', worker, file, dir], {
+        env, cwd: dir, signal, timeout: 900_000, maxBuffer: 8 * 1024 * 1024,
+      });
+      report = JSON.parse(stdout);
+    } catch (error) { signal?.throwIfAborted(); throw analysisError(error); }
+  } else {
+    report = await analyzeVideoWatchLite({ filePath: file, workDir: dir, sourceUrl, title, downloadId, signal, runTool: runBreakdownTool });
+  }
   if (!Array.isArray(report.shots) || !report.shots.length) throw failure('未能提取分镜。');
   for (const row of report.shots) {
     if (!/^frame-\d{3}\.jpg$/.test(row.frame)) throw failure('无效的镜头帧文件。');
@@ -160,12 +175,18 @@ export async function analyzeVideo({ filePath, workDir, sourceUrl, title = '', d
       try { await modelDescriptions(llm, report.shots.slice(i, i + 6), dir, signal); }
       catch {
         signal?.throwIfAborted();
-        report.warnings.push('视觉模型未能返回本组镜头的有效结果，其余镜头保留本地测量。请核对管理设置中的模型是否支持图片输入。');
+        report.warnings.push('视觉模型未能返回本组镜头的有效结果，其余镜头保留本地测量。请核对 DSH 全局模型设置（设置 → 模型）中的模型是否支持图片输入。');
         break;
       }
     }
   }
-  Object.assign(report, { version: 1, sourceUrl, title, downloadId });
+  Object.assign(report, {
+    version: 1,
+    sourceUrl,
+    title,
+    downloadId,
+    cutRhythm: report.cutRhythm || computeCutRhythm(report.shots, report.duration),
+  });
   await writeFile(path.join(dir, 'VIDEO.md'), exportBreakdownMarkdown(report), 'utf8');
   return report;
 }
